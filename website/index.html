@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>buildbox: Claude Code on the home network</title>
+<meta name="description" content="A Docker container on a Synology NAS that keeps Claude Code's Remote Control running for any number of repos, so a session started from a phone works on the home network.">
+<meta name="color-scheme" content="dark light">
+<link rel="canonical" href="https://buildbox.thomassidor.com/">
+<link rel="icon" href="mark.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://buildbox.thomassidor.com/">
+<meta property="og:title" content="buildbox: Claude Code on the home network">
+<meta property="og:description" content="A Docker container on a Synology NAS that keeps Claude Code's Remote Control running for every repo, so a session started from your phone runs on the home network.">
+<meta property="og:image" content="https://buildbox.thomassidor.com/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="buildbox: Claude Code, at home, while you're away.">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareSourceCode",
+  "name": "buildbox",
+  "description": "A Docker container on a Synology NAS that keeps Claude Code's Remote Control running for any number of repos, so a session started from a phone works on the home network.",
+  "url": "https://buildbox.thomassidor.com/",
+  "codeRepository": "https://github.com/thomassidor/buildbox",
+  "programmingLanguage": "Bash",
+  "runtimePlatform": "Docker",
+  "image": "https://buildbox.thomassidor.com/og.png",
+  "author": { "@type": "Person", "name": "Thomas René Sidor", "url": "https://thomassidor.com/" }
+}
+</script>
+<script defer src="/_tk/script.js" data-outbound data-downloads></script>
+</head>
+<body>
+
+<header class="hero">
+  <div class="wrap">
+    <p class="brand"><img src="mark.svg" alt="" width="28" height="28"> buildbox</p>
+    <h1>Claude Code, at home, while you're away.</h1>
+    <p class="lede">A Docker container on a Synology NAS that keeps a Claude Code <em>Remote Control</em> running for every repo on its list. Start a session from your phone, and its commands run on the home network: next to the devices, the LAN-only APIs and the tools that won't work through a cloud relay.</p>
+    <p class="cta">
+      <a class="button" href="https://github.com/thomassidor/buildbox">Source on GitHub</a>
+      <a class="button ghost" href="#setup">Set one up</a>
+    </p>
+    <pre class="term" aria-label="Example: rc.sh list"><span class="p">$</span> rc.sh list
+<span class="ok">running</span>  /work/buildbox
+<span class="ok">running</span>  /work/smart-home-app
+<span class="ok">running</span>  /work/web-app
+<span class="ok">running</span>  /work/web-app (service)
+<span class="ok">running</span>  /work/website</pre>
+  </div>
+</header>
+
+<main>
+
+<section class="wrap" id="why">
+  <h2>Why</h2>
+  <p>It started with a smart-home hub whose cloud relay turned down app uploads: every upload came back 500 through the relay, so the CLI had to run on the same network as the hub. A laptop at home can do that, but only while it's awake and you're in front of it.</p>
+  <p>buildbox is the always-on version. The NAS is already running, already at home, and already has a volume to keep things on. One container, one shell script, and every repo on the box has a session you can reach from the Claude app.</p>
+</section>
+
+<section class="wrap" id="how">
+  <h2>How it works</h2>
+  <div class="grid">
+    <article>
+      <h3>One supervisor</h3>
+      <p><code>rc.sh supervise</code> is the container's command. It keeps a <code>claude remote-control</code> running in a tmux window per folder, restarts one that exits (with a backoff for one that keeps failing) and brings back a window that was closed.</p>
+    </article>
+    <article>
+      <h3>Updates itself</h3>
+      <p>Every hour it runs <code>git pull --ff-only</code> on its own repo. When <code>rc.sh</code> changed, it restarts itself with the new one and leaves the sessions running. Pushing to <code>main</code> is the deploy.</p>
+    </article>
+    <article>
+      <h3>Logins survive</h3>
+      <p><code>HOME</code> is on the volume, so Claude Code's login, the GitHub CLI's and any tool's stay when the container is re-created. What a fresh container lacks (tmux, gh, Claude Code) is installed again at start.</p>
+    </article>
+    <article>
+      <h3>Repos set themselves up</h3>
+      <p>A cloned repo runs its <code>.buildbox/setup.sh</code>, or <code>npm ci</code> for a Node project. Each repo keeps its own <code>CLAUDE.md</code>, so its sessions know how it works.</p>
+    </article>
+    <article>
+      <h3>Services</h3>
+      <p>A repo with <code>.buildbox/serve.sh</code> is also kept running as a web app, on a port in 4300-4399 that the container publishes on the NAS's address: a small internal tool, reachable from any device at home.</p>
+    </article>
+    <article>
+      <h3>Phone first</h3>
+      <p>Sessions start in auto mode, ask their questions as tappable choices instead of lists to type out, and can send files (renders, reports) straight to the app.</p>
+    </article>
+  </div>
+</section>
+
+<section class="wrap" id="commands">
+  <h2>The commands</h2>
+  <p>Everything is one plain bash script, with no dependencies beyond tmux, git, gh, node and claude.</p>
+  <dl class="cmds">
+    <dt><code>rc.sh clone &lt;git-url&gt; [name] [branch]</code></dt>
+    <dd>Clone a repo to <code>/work/&lt;name&gt;</code>, set it up and start its Remote Control.</dd>
+    <dt><code>rc.sh add &lt;repo&gt; &lt;name&gt; [branch]</code></dt>
+    <dd>A git worktree of a cloned repo on its own branch, with its own Remote Control.</dd>
+    <dt><code>rc.sh list</code></dt>
+    <dd>Every folder, and whether its Remote Control and service are running.</dd>
+    <dt><code>rc.sh logs &lt;folder&gt; [lines]</code></dt>
+    <dd>The end of a folder's screen, its service's, and its lines in the log.</dd>
+    <dt><code>rc.sh restart &lt;folder&gt;</code></dt>
+    <dd>Restart a folder's service, leaving its Remote Control alone.</dd>
+    <dt><code>rc.sh remove &lt;folder&gt;</code></dt>
+    <dd>Stop its Remote Control and take it off the list. The folder stays.</dd>
+    <dt><code>rc.sh login</code></dt>
+    <dd>Log in Claude Code and the GitHub CLI, whichever is missing. The one step a new box needs in a terminal.</dd>
+    <dt><code>rc.sh install</code></dt>
+    <dd>Install what's missing: tmux, gh, Claude Code, python, code checkers, and opt-in extras such as a headless Chromium for renders.</dd>
+  </dl>
+</section>
+
+<section class="wrap" id="setup">
+  <h2>Set one up</h2>
+  <ol class="steps">
+    <li>
+      <h3>Make a folder</h3>
+      <p>In DSM, install <strong>Container Manager</strong> and make an empty shared folder, such as <code>docker/buildbox</code>. It becomes the container's <code>/work</code>.</p>
+    </li>
+    <li>
+      <h3>Create the project</h3>
+      <p>Container Manager → Project → Create, with that folder as its path, and paste <a href="https://github.com/thomassidor/buildbox/blob/main/compose.yaml"><code>compose.yaml</code></a>. On an empty volume it clones buildbox and starts the supervisor.</p>
+    </li>
+    <li>
+      <h3>Log in once</h3>
+      <p>Open a terminal in the container and run <code>/work/buildbox/rc.sh login</code>: a link and a code for Claude, a code for GitHub.</p>
+    </li>
+    <li>
+      <h3>Add repos</h3>
+      <p>From that terminal, or by asking the buildbox session in the Claude app: <code>rc.sh clone https://github.com/you/repo</code>. Each one shows up as a device to start sessions in.</p>
+    </li>
+  </ol>
+</section>
+
+<section class="wrap" id="trust">
+  <h2>What it can reach</h2>
+  <p>The box holds a GitHub login and whatever tools you log in there, and it sits on your home network. So it's set up to be careful by default:</p>
+  <ul class="ticks">
+    <li>Sessions run in <strong>auto mode</strong>: a classifier approves ordinary commands and stops risky ones for your approval. Never <code>bypassPermissions</code>.</li>
+    <li>Settings and the instructions every session reads live in the repo and are merged in on each pull, so a change is a reviewed commit, not an edit on the box.</li>
+    <li>Your own settings and notes can live in a private repo with buildbox as a submodule, so nothing about your network has to be public.</li>
+    <li>Revoking the GitHub CLI's authorization on GitHub cuts the box off from your repos at once.</li>
+    <li>Services are published on the NAS's address only. Nothing is exposed to the internet unless you do it.</li>
+  </ul>
+</section>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    <p><a href="https://github.com/thomassidor/buildbox">github.com/thomassidor/buildbox</a> · Built and run with <a href="https://claude.com/claude-code">Claude Code</a> · By <a href="https://thomassidor.com/">Thomas René Sidor</a></p>
+  </div>
+</footer>
+
+</body>
+</html>

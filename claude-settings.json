@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "defaultMode": "auto"
+  },
+  "skipAutoPermissionPrompt": true,
+  "env": {
+    "CLAUDE_CODE_BRIEF_UPLOAD": "1"
+  }
+}

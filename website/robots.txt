@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://buildbox.thomassidor.com/sitemap.xml
