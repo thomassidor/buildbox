@@ -54,9 +54,13 @@ In the Claude app, the box shows up under its hostname, `buildbox`, with a folde
 
 ## If something goes wrong
 
-- A command fails: copy what the terminal says.
-- Nothing running: `/work/buildbox/rc.sh list`; `rc.log` saying Claude Code isn't logged in: `/work/buildbox/rc.sh login`; what happened: `cat /work/buildbox/state/rc.log`; the live windows: `tmux attach -t rc` (Ctrl-b then d to leave).
-- After a NAS restart everything comes back by itself (auto-restart and the supervisor).
-- A Remote Control that doesn't come up: `/work/buildbox/rc.sh logs <folder>` shows its screen (an expired login, say).
-- Re-creating the container: build the project again (or step 3 again), nothing more. The logins are in `/work/home` and the supervisor installs tmux, Claude Code and gh again.
-- A change pushed to the buildbox repo reaches the NAS within an hour by itself.
+| Problem | What to do |
+|---|---|
+| A command fails | Copy what the terminal says, and ask a session or search for it. |
+| Nothing is running | `/work/buildbox/rc.sh list` shows what runs. If `rc.log` says Claude Code isn't logged in, run `/work/buildbox/rc.sh login`. |
+| One folder doesn't come up | `/work/buildbox/rc.sh logs <folder>` shows its screen, for example an expired login. |
+| You want the full history | `cat /work/buildbox/state/rc.log`, or `tmux attach -t rc` for the live windows (Ctrl-b, then d, to leave). |
+| The NAS restarted | Nothing: everything comes back by itself. |
+| The container must be re-created | Build the project again (or repeat step 3). Logins stay in `/work/home`, and the supervisor reinstalls its tools. |
+
+A change pushed to the buildbox repo reaches the NAS within an hour by itself.
