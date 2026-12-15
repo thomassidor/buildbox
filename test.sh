@@ -14,7 +14,9 @@ fi
 
 BOX="$(cd "$(dirname "$0")" && pwd)"
 T="$(mktemp -d)"
-export TMUX_TMPDIR="$T/tmux" HOME="$T/home0"
+# Everything this run starts (supervisors, the tmux server, its windows) carries BUILDBOX_TEST_RUN,
+# so the cleanup stops exactly those, even a supervisor a test lost track of.
+export BUILDBOX_TEST_RUN="$T" TMUX_TMPDIR="$T/tmux" HOME="$T/home0"
 mkdir -p "$TMUX_TMPDIR" "$HOME" "$T/bin" "$T/work"
 
 # The stand-ins: `claude` runs until $T/fail is there; the installers fail at once (no downloads).
@@ -40,10 +42,14 @@ STATE_DIR="$BOX_CONFIG/state"
 RC="$BOX/rc.sh"
 SUP=""
 
+# Its processes but this one (the list is made first, so the commands making it are gone by the kill).
+ours() { grep -lsxzF "BUILDBOX_TEST_RUN=$T" /proc/[0-9]*/environ | cut -d/ -f3 | grep -vx "$$"; }
 cleanup() {
-  [ -n "$SUP" ] && kill "$SUP" 2>/dev/null
+  local pids
   # Only ever the scratch server: its socket is under $T.
   case "$TMUX_TMPDIR" in "$T"/*) tmux kill-server 2>/dev/null ;; esac
+  pids="$(ours)"; [ -n "$pids" ] && kill $pids 2>/dev/null && sleep 0.5
+  pids="$(ours)"; [ -n "$pids" ] && kill -9 $pids 2>/dev/null
   rm -rf "$T"
 }
 trap cleanup EXIT
@@ -88,7 +94,6 @@ test_help() {
 }
 
 test_supervise() {
-  start_supervisor
   eventually "the base folder's Remote Control starts" listed "running  $BOX_CONFIG"
   check "home moved to the volume" test -d "$BOX_HOME"
   eventually "the base folder is trusted" grep -q "\"$BOX_CONFIG\"" "$BOX_HOME/.claude.json"
@@ -170,7 +175,7 @@ test_update() {
     echo "# another" >> "$T/seed/claude-user.md"
     git -C "$T/seed" commit -qam three && git -C "$T/seed" push -q origin HEAD:main
     eventually "a pull blocked by local changes is logged" logged "update: pulling $base failed"
-    kill "$SUP" 2>/dev/null; pkill -f "$base/rc.sh supervise" 2>/dev/null
+    kill "$SUP" 2>/dev/null
     echo "$passed $failed" > "$T/sub"
   )
   read -r p f < "$T/sub"; passed=$p failed=$f
