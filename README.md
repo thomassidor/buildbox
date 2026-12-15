@@ -76,11 +76,11 @@ In the Claude app, the box shows up as `buildbox`, with a folder for each repo.
 
 | Command | What it does |
 |---|---|
-| `rc.sh clone <git-url> [name] [branch]` | Clones a repo to `/work/<name>`, sets it up and starts its Remote Control. |
+| `rc.sh clone <git-url> [name] [branch]` | Clones a repo to `/work/<name>`, sets it up and starts its Remote Control. If the setup fails, the folder stays off the list, and running `clone` again retries the setup. |
 | `rc.sh add <repo> <name> [branch]` | Makes a git worktree `/work/<repo>-<name>` on a new branch `<name>`, with its own Remote Control. Only needed for work that needs a separate copy of the code, as one Remote Control serves many sessions. |
 | `rc.sh list` | Shows each folder and whether its Remote Control (and service) is running. |
 | `rc.sh logs <folder> [lines]` | Shows the end of the folder's screen and its log lines. Start here when something doesn't come up. |
-| `rc.sh restart <folder>` | Restarts the folder's service. Its Remote Control keeps running. |
+| `rc.sh restart <folder> [remote-control]` | Restarts the folder's service. Its Remote Control keeps running. With `remote-control`, it restarts the Remote Control instead (one that's stuck, or to pick up a new Claude Code). That drops the folder's open sessions. A session can't restart its own folder's Remote Control. |
 | `rc.sh remove <folder>` | Stops the folder's Remote Control and takes it off the list. The files stay. |
 | `rc.sh login` | Logs in Claude Code and GitHub, skipping whatever is already logged in. Safe to run again. |
 | `rc.sh install` | Installs what the container is missing. The supervisor runs this at every start. |
@@ -99,7 +99,7 @@ Each repo keeps its own `CLAUDE.md` for its sessions.
 
 - **Restarts.** A Remote Control or service that stops is started again after 5 seconds. One that keeps stopping within a minute (an expired login, say) is retried less often, up to every 5 minutes, and `rc.log` says why. A closed window comes back within 15 seconds.
 - **Updates.** Every hour, the supervisor runs `git pull --ff-only` on this repo. A pull that fails, for example because of uncommitted changes, is logged and skipped. So keep the box's copy clean.
-- **Logs.** `state/rc.log` records starts, exits and updates, and keeps its last 1000 lines. `tmux attach -t rc` shows the live windows (Ctrl-b d to leave).
+- **Logs.** `state/rc.log` records starts, exits and updates, and keeps its last 1000 lines, as does `state/install.log`. `tmux attach -t rc` shows the live windows (Ctrl-b d to leave).
 - **Trust.** Supervised folders are marked as trusted, since nobody is there to answer Claude Code's trust question.
 - **Folder names** may use letters, digits, `.`, `_` and `-`, and must be unique.
 
