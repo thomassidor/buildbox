@@ -211,7 +211,9 @@ By the same maker, and made to work together.
 
 ### Testing a change
 
-Test `rc.sh` in a Linux container with a stand-in `claude`: a script that echoes and sleeps. Point `WORK`, `STATE`, `BOX_HOME`, `CLAUDE_BIN`, `TMUX_SESSION`, `CHECK_EVERY` and `UPDATE_EVERY` at a scratch folder (and `BOX_CONFIG` to test a settings folder). Check the commands, the restarts, and an update that changes `rc.sh` while windows run.
+Run `./test.sh` (or `./test.sh clone update` for some of it). It starts `rc.sh` in a scratch folder, with a stand-in `claude` (a script that sleeps), its own tmux server and failing stand-ins for the installers. It checks the supervisor, `clone`, `add`, services, `remove`, the backoff, and an update that changes `rc.sh` while windows run. It needs tmux, git, node and flock, and takes under a minute. Started from a session on a box, it restarts itself under `env -i`, so it can't reach the box's own tmux server or folder list. GitHub Actions runs it and shellcheck on every pull request.
+
+Add a test for a change to `rc.sh`: a `test_<name>` function in `test.sh`, and its name in `ALL`.
 
 ### Website
 
