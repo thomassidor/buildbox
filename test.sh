@@ -33,16 +33,18 @@ chmod +x "$S/bin/tmux"
 export BUILDBOX_TEST_RUN="$T" TMUX_TMPDIR="$S" HOME="$T/home0"
 mkdir -p "$HOME" "$T/bin" "$T/work"
 
-# The stand-ins: `claude` runs until $T/fail is there; the installers fail at once (no downloads).
+# The stand-ins: `claude` runs until $T/fail (or .fail in its folder) is there; the installers fail at once (no downloads);
+# `curl` (only alerts get that far) notes what it would send in $T/sent.
 cat > "$T/bin/claude" <<EOF
 #!/usr/bin/env bash
 case "\$1" in
   auth) [ ! -e "$T/logged-out" ] ;;
-  remote-control) echo "remote control in \$PWD"; [ -e "$T/fail" ] && exit 69; exec sleep 100000 ;;
+  remote-control) echo "remote control in \$PWD"; [ -e "$T/fail" ] || [ -e .fail ] && exit 69; exec sleep 100000 ;;
   *) exit 0 ;;
 esac
 EOF
-for c in apt-get npm npx curl; do printf '#!/bin/sh\nexit 1\n' > "$T/bin/$c"; done
+printf '#!/bin/sh\nprintf "%%s\\n" "$@" >> "%s/sent"\n' "$T" > "$T/bin/curl"
+for c in apt-get npm npx; do printf '#!/bin/sh\nexit 1\n' > "$T/bin/$c"; done
 chmod +x "$T/bin"/*
 export PATH="$S/bin:$T/bin:$PATH" GIT_CONFIG_GLOBAL="$T/gitconfig"
 git config --global user.name test; git config --global user.email test@example.com
@@ -75,10 +77,10 @@ ok() { passed=$((passed + 1)); echo "  ok    $1"; }
 bad() { failed=$((failed + 1)); echo "  FAIL  $1"; }
 # check <what> <command...>: the command succeeds.
 check() { local what="$1"; shift; if "$@" >/dev/null 2>&1; then ok "$what"; else bad "$what"; fi; }
-# eventually <what> <command...>: the command succeeds within 15 seconds.
+# eventually <what> <command...>: the command succeeds within WITHIN seconds (15).
 eventually() {
   local what="$1" i; shift
-  for i in $(seq 30); do "$@" >/dev/null 2>&1 && { ok "$what"; return; }; sleep 0.5; done
+  for i in $(seq $((${WITHIN:-15} * 2))); do "$@" >/dev/null 2>&1 && { ok "$what"; return; }; sleep 0.5; done
   bad "$what"
 }
 rc() { bash "$RC" "$@"; }
@@ -202,6 +204,35 @@ test_fixes() {
   eventually "install.log is trimmed" bash -c "[ \$(wc -l < '$STATE_DIR/install.log') = 1000 ]"
 }
 
+test_alerts() {
+  stop_supervisor
+  mkdir -p "$STATE_DIR"; echo "https://alerts.example/topic" > "$STATE_DIR/alert-url"
+  make_repo down ".fail=x"
+  ALERT_AFTER=2 HEALTHY_AFTER=3 start_supervisor
+  HEALTHY_AFTER=3 rc clone "$T/src/down" >/dev/null 2>&1
+  eventually "a folder that keeps failing is noted" test -s "$STATE_DIR/failing/down"
+  eventually "an alert goes out" grep -q "down's Remote Control keeps failing" "$T/sent"
+  check "to the URL" grep -qx "https://alerts.example/topic" "$T/sent"
+  check "with what failed" grep -q "remote-control exited (69)" "$T/sent"
+  check "once" test "$(grep -c "down's Remote Control keeps failing" "$T/sent")" = 1
+  rm "$WORK/down/.fail"
+  # The backoff is 20s by then.
+  WITHIN=40 eventually "once it runs, it says it works again" grep -q "down's Remote Control works again" "$T/sent"
+  check "nothing left noted" test ! -e "$STATE_DIR/failing/down" -a ! -e "$STATE_DIR/failing/down.alerted"
+  check "a working folder sends nothing" bash -c "! grep -q 'base' '$T/sent'"
+  rc remove down >/dev/null; stop_supervisor
+
+  # A URL with {text}: the message goes in it, URL-encoded.
+  echo "https://hooks.example/abc/event?tag={text}" > "$STATE_DIR/alert-url"
+  : > "$T/sent"
+  make_repo down2 ".fail=x"
+  ALERT_AFTER=2 HEALTHY_AFTER=3 start_supervisor
+  HEALTHY_AFTER=3 rc clone "$T/src/down2" >/dev/null 2>&1
+  eventually "a {text} URL gets the message in it" grep -q "^https://hooks.example/abc/event?tag=.*down2's%20Remote%20Control%20keeps%20failing%0A" "$T/sent"
+  check "by GET, with no body" bash -c "! grep -q -- --data-binary '$T/sent'"
+  rc remove down2 >/dev/null; stop_supervisor; rm "$STATE_DIR/alert-url"
+}
+
 # The public repo on its own: a clone of it as the base folder, updated from its origin.
 test_update() {
   stop_supervisor
@@ -230,7 +261,7 @@ test_update() {
   read -r p f < "$T/sub"; passed=$p failed=$f
 }
 
-ALL="help harness supervise clone add service remove backoff fixes update"
+ALL="help harness supervise clone add service remove backoff fixes alerts update"
 for t in ${*:-$ALL}; do
   echo "== $t"
   case " $ALL " in *" $t "*) ;; *) echo "no test $t"; failed=$((failed + 1)); continue ;; esac

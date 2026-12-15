@@ -71,7 +71,7 @@
   <div class="grid">
     <article>
       <h3>One supervisor</h3>
-      <p><code>rc.sh supervise</code> is the container's command. It keeps a <code>claude remote-control</code> running in a tmux window per folder, restarts one that exits (with a backoff for one that keeps failing) and brings back a window that was closed.</p>
+      <p><code>rc.sh supervise</code> is the container's command. It keeps a <code>claude remote-control</code> running in a tmux window per folder, restarts one that exits (with a backoff for one that keeps failing) and brings back a window that was closed. With a URL in <code>state/alert-url</code> (an ntfy topic or any webhook), it sends an alert when one keeps failing for 15 minutes, and again when it works.</p>
     </article>
     <article>
       <h3>Updates itself</h3>
