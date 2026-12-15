@@ -263,16 +263,17 @@ extra() { grep -qx "$1" "$STATE/extras" 2>/dev/null; }
 # ~/.cache on the volume, so a re-created container only needs the libraries, the fonts and the link again.
 PLAYWRIGHT_VERSION="${PLAYWRIGHT_VERSION:-1.64.1}"
 install_chromium() {
-  local fonts="fonts-roboto fonts-liberation2 fonts-noto-color-emoji" pw=(npx -y "playwright@$PLAYWRIGHT_VERSION")
+  local fonts=(fonts-roboto fonts-liberation2 fonts-noto-color-emoji) pw=(npx -y "playwright@$PLAYWRIGHT_VERSION")
   # On the PATH as `chromium` too, so a session looking for a browser finds one (not `msedge`: it isn't Edge).
   [ "$(readlink /usr/local/bin/chromium 2>/dev/null)" = "$BOX/chromium-render" ] ||
     ln -sfn "$BOX/chromium-render" /usr/local/bin/chromium || log "linking /usr/local/bin/chromium failed"
-  "$BOX/chromium-render" --version >/dev/null 2>&1 && dpkg -s $fonts >/dev/null 2>&1 && return 0
+  "$BOX/chromium-render" --version >/dev/null 2>&1 && dpkg -s "${fonts[@]}" >/dev/null 2>&1 && return 0
   log "installing Chromium for renders (Playwright $PLAYWRIGHT_VERSION) and fonts"
-  { "${pw[@]}" install chromium-headless-shell && "${pw[@]}" install-deps chromium-headless-shell &&
-    apt-get install -y -q $fonts; } >> "$STATE/install.log" 2>&1 &&
-    "$BOX/chromium-render" --version >/dev/null 2>&1 ||
-    { log "installing Chromium failed; see state/install.log"; return 0; }
+  if ! { { "${pw[@]}" install chromium-headless-shell && "${pw[@]}" install-deps chromium-headless-shell &&
+    apt-get install -y -q "${fonts[@]}"; } >> "$STATE/install.log" 2>&1 &&
+    "$BOX/chromium-render" --version >/dev/null 2>&1; }; then
+    log "installing Chromium failed; see state/install.log"; return 0
+  fi
   log "Chromium: $("$BOX/chromium-render" --version 2>/dev/null)"
 }
 
@@ -442,8 +443,9 @@ logged_in() { "$CLAUDE_BIN" auth status >/dev/null 2>&1; }
 # and gh's each print a link to open and take a code back; both stay in the home folder on the volume.
 login() {
   local fresh=0 dir
-  command -v "$CLAUDE_BIN" >/dev/null && command -v gh >/dev/null && command -v tmux >/dev/null ||
-    { echo "installing what's missing first (a minute or two)"; install_missing; }
+  if ! { command -v "$CLAUDE_BIN" && command -v gh && command -v tmux; } >/dev/null; then
+    echo "installing what's missing first (a minute or two)"; install_missing
+  fi
   if logged_in; then echo "Claude Code: logged in"
   else
     echo "== Claude Code: open the link, log in, paste the code back"

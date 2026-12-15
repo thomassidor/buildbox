@@ -64,8 +64,8 @@ cleanup() {
   local pids
   # Only ever the scratch server, by its socket's path (never a bare `tmux kill-server`).
   [ -S "$SOCK" ] && "$REAL_TMUX" -S "$SOCK" kill-server 2>/dev/null
-  pids="$(ours)"; [ -n "$pids" ] && kill $pids 2>/dev/null && sleep 0.5
-  pids="$(ours)"; [ -n "$pids" ] && kill -9 $pids 2>/dev/null
+  pids="$(ours)"; [ -n "$pids" ] && xargs kill <<< "$pids" 2>/dev/null && sleep 0.5
+  pids="$(ours)"; [ -n "$pids" ] && xargs kill -9 <<< "$pids" 2>/dev/null
   rm -rf "$T" "$S"
 }
 # Only the main process cleans up: a forked copy of this script (a supervisor killed before it
@@ -79,8 +79,8 @@ bad() { failed=$((failed + 1)); echo "  FAIL  $1"; }
 check() { local what="$1"; shift; if "$@" >/dev/null 2>&1; then ok "$what"; else bad "$what"; fi; }
 # eventually <what> <command...>: the command succeeds within WITHIN seconds (15).
 eventually() {
-  local what="$1" i; shift
-  for i in $(seq $((${WITHIN:-15} * 2))); do "$@" >/dev/null 2>&1 && { ok "$what"; return; }; sleep 0.5; done
+  local what="$1" _; shift
+  for _ in $(seq $((${WITHIN:-15} * 2))); do "$@" >/dev/null 2>&1 && { ok "$what"; return; }; sleep 0.5; done
   bad "$what"
 }
 rc() { bash "$RC" "$@"; }
@@ -113,8 +113,8 @@ test_help() {
 
 # A supervisor killed right after it's started (before it runs rc.sh) leaves the run alone.
 test_harness() {
-  local i
-  for i in $(seq 20); do start_supervisor; stop_supervisor; done
+  local _
+  for _ in $(seq 20); do start_supervisor; stop_supervisor; done
   check "the scratch folders survive a supervisor killed at once" test -d "$T/work" -a -d "$S"
   check "tmux only ever gets the scratch socket" grep -qF -- "-S \"$SOCK\"" "$S/bin/tmux"
 }
@@ -242,6 +242,8 @@ test_update() {
   cp "$BOX/rc.sh" "$BOX/claude-settings.json" "$BOX/claude-user.md" "$T/seed/"
   git -C "$T/seed" add -A && git -C "$T/seed" commit -qm one && git -C "$T/seed" push -q origin HEAD:main
   git clone -q "$origin" "$base"
+  # The subshell is the clone's box: its settings end with it.
+  # shellcheck disable=SC2030
   (
     export BOX_CONFIG="$base" UPDATE_EVERY=2 RC="$base/rc.sh" STATE_DIR="$base/state"
     start_supervisor
@@ -262,7 +264,9 @@ test_update() {
 }
 
 ALL="help harness supervise clone add service remove backoff fixes alerts update"
-for t in ${*:-$ALL}; do
+tests=("$@")
+[ ${#tests[@]} -gt 0 ] || read -ra tests <<< "$ALL"
+for t in "${tests[@]}"; do
   echo "== $t"
   case " $ALL " in *" $t "*) ;; *) echo "no test $t"; failed=$((failed + 1)); continue ;; esac
   # The supervisor runs for every test after the first that needs it.
@@ -272,5 +276,6 @@ for t in ${*:-$ALL}; do
 done
 
 echo "== $passed passed, $failed failed"
+# shellcheck disable=SC2031  # the base box's STATE_DIR, not the update test's
 if [ "$failed" -gt 0 ]; then echo "-- rc.log:"; tail -n 30 "$STATE_DIR/rc.log" 2>/dev/null; fi
 [ "$failed" = 0 ]
