@@ -123,3 +123,41 @@ footer {
   margin-top: 48px; padding: 26px 0 40px;
   border-top: 1px solid var(--line); color: var(--muted); font-size: 0.92rem;
 }
+
+/* Works well with: the card is in sitekeeper's own look (paper, rust, its dark terminal),
+   in light and dark mode alike. */
+.intro { color: var(--muted); }
+.rel {
+  display: flex; flex-direction: column; max-width: 520px; margin-top: 1.2rem;
+  border-radius: 14px; overflow: hidden; text-decoration: none;
+  background: #f7f2e8; color: #1d2a26; border: 1px solid #ddd2bd;
+  box-shadow: 0 12px 32px -18px rgb(0 0 0 / 0.5);
+  transition: transform 0.2s ease, box-shadow 0.2s ease;
+}
+.rel:hover { transform: translateY(-3px); box-shadow: 0 20px 40px -20px rgb(0 0 0 / 0.6); text-decoration: none; }
+.rel:focus-visible { outline: 3px solid #b5532f; outline-offset: 3px; }
+.rel-art { display: block; padding: 22px 22px 0; }
+.rel-term {
+  display: block; white-space: pre; overflow: hidden;
+  padding: 14px 16px; border-radius: 10px;
+  background: #1d2a26; color: #e9e4d6; font: 0.78rem/1.7 var(--mono);
+}
+.rel-term .p { color: #d9774f; }
+.rel-term .ok { color: #9fd3a8; }
+.rel-body { display: flex; flex-direction: column; gap: 10px; padding: 20px 22px 22px; }
+.rel-name { display: flex; align-items: center; gap: 10px; font: 700 1.2rem var(--mono); }
+.rel-text { color: #5b625c; font-size: 0.95rem; }
+.rel-why { font-size: 0.95rem; padding-left: 12px; border-left: 3px solid #b5532f; }
+.rel-go {
+  align-self: flex-start; margin-top: 4px; padding: 9px 16px; border-radius: 8px;
+  background: #b5532f; color: #fffaf2; font-weight: 600; font-size: 0.95rem;
+}
+.rel-go::after { content: " →"; }
+@media (max-width: 460px) {
+  .rel-art { padding: 16px 16px 0; }
+  .rel-term { font-size: 0.66rem; padding: 12px; }
+  .rel-body { padding: 18px 16px 20px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .rel, .rel:hover { transition: none; transform: none; }
+}
