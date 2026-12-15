@@ -4,8 +4,10 @@
 #   ./test.sh <name>...  some of them (the test_* functions below, without test_)
 #
 # It can't reach a live box: started with anything of one in the environment (a session on a box
-# has the live TMUX and STATE), it starts itself again under `env -i`, so every tmux command goes to
-# the scratch server and every list is the scratch one. Needs tmux, git, node and flock.
+# has the live TMUX and STATE), it starts itself again under `env -i`, so every list is the scratch
+# one. Every tmux command (its own and rc.sh's) goes through a stand-in that names the scratch socket
+# with -S: tmux without a socket folder falls back to the default one, a live box's server, and a
+# test's kill-server there drops every session. Needs tmux, git, node and flock.
 set -u
 
 if [ -n "${TMUX:-}${STATE:-}${TMUX_TMPDIR:-}${BOX_CONFIG:-}" ] || [ -z "${BUILDBOX_TEST:-}" ]; then
@@ -13,11 +15,23 @@ if [ -n "${TMUX:-}${STATE:-}${TMUX_TMPDIR:-}${BOX_CONFIG:-}" ] || [ -z "${BUILDB
 fi
 
 BOX="$(cd "$(dirname "$0")" && pwd)"
+REAL_TMUX="$(command -v tmux)" || { echo "test.sh needs tmux"; exit 1; }
 T="$(mktemp -d)"
+# The tmux socket and its stand-in live apart from $T, which tests change, and only the main
+# process removes them, last. The stand-in refuses to run without them, so tmux never picks a socket.
+S="$(mktemp -d)"
+SOCK="$S/socket"
+mkdir -p "$S/bin"
+cat > "$S/bin/tmux" <<EOF
+#!/bin/sh
+[ -d "$S" ] || { echo "test tmux: $S is gone" >&2; exit 1; }
+exec "$REAL_TMUX" -S "$SOCK" "\$@"
+EOF
+chmod +x "$S/bin/tmux"
 # Everything this run starts (supervisors, the tmux server, its windows) carries BUILDBOX_TEST_RUN,
 # so the cleanup stops exactly those, even a supervisor a test lost track of.
-export BUILDBOX_TEST_RUN="$T" TMUX_TMPDIR="$T/tmux" HOME="$T/home0"
-mkdir -p "$TMUX_TMPDIR" "$HOME" "$T/bin" "$T/work"
+export BUILDBOX_TEST_RUN="$T" TMUX_TMPDIR="$S" HOME="$T/home0"
+mkdir -p "$HOME" "$T/bin" "$T/work"
 
 # The stand-ins: `claude` runs until $T/fail is there; the installers fail at once (no downloads).
 cat > "$T/bin/claude" <<EOF
@@ -30,7 +44,7 @@ esac
 EOF
 for c in apt-get npm npx curl; do printf '#!/bin/sh\nexit 1\n' > "$T/bin/$c"; done
 chmod +x "$T/bin"/*
-export PATH="$T/bin:$PATH" GIT_CONFIG_GLOBAL="$T/gitconfig"
+export PATH="$S/bin:$T/bin:$PATH" GIT_CONFIG_GLOBAL="$T/gitconfig"
 git config --global user.name test; git config --global user.email test@example.com
 git config --global init.defaultBranch main; git config --global protocol.file.allow always
 
@@ -46,13 +60,15 @@ SUP=""
 ours() { grep -lsxzF "BUILDBOX_TEST_RUN=$T" /proc/[0-9]*/environ | cut -d/ -f3 | grep -vx "$$"; }
 cleanup() {
   local pids
-  # Only ever the scratch server: its socket is under $T.
-  case "$TMUX_TMPDIR" in "$T"/*) tmux kill-server 2>/dev/null ;; esac
+  # Only ever the scratch server, by its socket's path (never a bare `tmux kill-server`).
+  [ -S "$SOCK" ] && "$REAL_TMUX" -S "$SOCK" kill-server 2>/dev/null
   pids="$(ours)"; [ -n "$pids" ] && kill $pids 2>/dev/null && sleep 0.5
   pids="$(ours)"; [ -n "$pids" ] && kill -9 $pids 2>/dev/null
-  rm -rf "$T"
+  rm -rf "$T" "$S"
 }
-trap cleanup EXIT
+# Only the main process cleans up: a forked copy of this script (a supervisor killed before it
+# started rc.sh) would otherwise run it too, in the middle of the run.
+trap '[ "$BASHPID" = "$$" ] && cleanup' EXIT
 
 passed=0 failed=0
 ok() { passed=$((passed + 1)); echo "  ok    $1"; }
@@ -71,10 +87,10 @@ logged() { grep -qE "$1" "$STATE_DIR/rc.log"; }
 window_count() { tmux list-windows -t test -F '#{window_name}' 2>/dev/null | grep -cxF "$1"; }
 
 start_supervisor() {
-  bash "$RC" supervise >> "$T/supervisor.out" 2>&1 &
+  ( trap - EXIT; exec bash "$RC" supervise >> "$T/supervisor.out" 2>&1 ) &
   SUP=$!
 }
-stop_supervisor() { [ -n "$SUP" ] && kill "$SUP" 2>/dev/null; wait "$SUP" 2>/dev/null; SUP=""; }
+stop_supervisor() { { [ -n "$SUP" ] && kill "$SUP"; wait "$SUP"; } 2>/dev/null; SUP=""; }
 
 # A repo to clone: $T/src/<name>, with what's given as file=content pairs, committed.
 make_repo() {
@@ -91,6 +107,14 @@ make_repo() {
 test_help() {
   check "no command prints the help and fails" bash -c "! bash '$RC' && bash '$RC' | grep -q 'rc.sh supervise'"
   check "the help touches nothing" test ! -e "$STATE_DIR"
+}
+
+# A supervisor killed right after it's started (before it runs rc.sh) leaves the run alone.
+test_harness() {
+  local i
+  for i in $(seq 20); do start_supervisor; stop_supervisor; done
+  check "the scratch folders survive a supervisor killed at once" test -d "$T/work" -a -d "$S"
+  check "tmux only ever gets the scratch socket" grep -qF -- "-S \"$SOCK\"" "$S/bin/tmux"
 }
 
 test_supervise() {
@@ -181,13 +205,14 @@ test_update() {
   read -r p f < "$T/sub"; passed=$p failed=$f
 }
 
-ALL="help supervise clone add service remove backoff update"
+ALL="help harness supervise clone add service remove backoff update"
 for t in ${*:-$ALL}; do
   echo "== $t"
   case " $ALL " in *" $t "*) ;; *) echo "no test $t"; failed=$((failed + 1)); continue ;; esac
   # The supervisor runs for every test after the first that needs it.
-  [ "$t" != help ] && [ "$t" != update ] && [ -z "$SUP" ] && start_supervisor
+  [ "$t" != help ] && [ "$t" != harness ] && [ "$t" != update ] && [ -z "$SUP" ] && start_supervisor
   "test_$t"
+  [ -d "$T" ] && [ -d "$S" ] || { echo "the scratch folder is gone; stopping"; exit 1; }
 done
 
 echo "== $passed passed, $failed failed"
