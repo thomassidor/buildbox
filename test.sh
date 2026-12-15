@@ -79,8 +79,8 @@ bad() { failed=$((failed + 1)); echo "  FAIL  $1"; }
 check() { local what="$1"; shift; if "$@" >/dev/null 2>&1; then ok "$what"; else bad "$what"; fi; }
 # eventually <what> <command...>: the command succeeds within WITHIN seconds (15).
 eventually() {
-  local what="$1" i; shift
-  for i in $(seq $((${WITHIN:-15} * 2))); do "$@" >/dev/null 2>&1 && { ok "$what"; return; }; sleep 0.5; done
+  local what="$1" _; shift
+  for _ in $(seq $((${WITHIN:-15} * 2))); do "$@" >/dev/null 2>&1 && { ok "$what"; return; }; sleep 0.5; done
   bad "$what"
 }
 rc() { bash "$RC" "$@"; }
