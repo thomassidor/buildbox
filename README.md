@@ -126,6 +126,17 @@ Install output goes to `state/install.log`.
 
 The login doesn't expire. `gh auth status` shows it. To log in again, run `gh auth logout`, then `rc.sh login`. To cut the box off, revoke the GitHub CLI on GitHub (Settings → Applications → Authorized OAuth Apps).
 
+### Security
+
+The box runs everything as root, in auto mode, next to a GitHub login. Know what that means before you set one up:
+
+- **Updates run new code as root.** Without a settings folder of your own, the hourly update pulls this repo's `main` and the supervisor restarts on the new `rc.sh`. Whoever can push to that branch can run code on your box. To decide yourself when buildbox changes, use a settings folder (below), which pins this repo to a commit, or point the box at a fork, or set `UPDATE_EVERY=0`.
+- **A cloned repo is trusted.** `rc.sh clone` runs the repo's `.buildbox/setup.sh` (or `npm ci`, with its install scripts), marks the folder trusted, so hooks in its `.claude/settings.json` run without asking, and keeps its `.buildbox/serve.sh` running. Clone only repos you'd run on your own machine.
+- **The GitHub login reaches every repo you can.** A session misled by text it reads (a web page, an issue, a file in a repo) could push to any of them. For a smaller reach, log `gh` in with a fine-grained token limited to the repos the box works on (`gh auth login --with-token`), and leave out workflow access unless you need it.
+- **Services have no login.** Ports 4300-4399 are published on all the NAS's addresses, and Docker's published ports can bypass the NAS's own firewall. Keep them off the internet (no port forwarding on the router) and give a service its own login if your network isn't only yours.
+- **The logins are files on the volume.** `home/` in the project folder holds the GitHub token and Claude Code's login. Anyone who can open that shared folder, or a backup or synced copy of it, can read them. Limit who has access to it.
+- **Chromium runs without its sandbox** (as root it starts no other way). Render your own pages with it, not untrusted ones.
+
 ## A settings folder of your own
 
 This repo's settings are generic. Keep your own (a time zone, instructions, notes about your repos) in a **private repo** that includes this one as a git submodule. That way they're versioned without being published.

@@ -96,10 +96,14 @@ service_running() { has_window "$(serve_window "$1")"; }
 trust() {
   node -e '
     const fs = require("fs"), f = require("os").homedir() + "/.claude.json";
-    let c = {}; try { c = JSON.parse(fs.readFileSync(f, "utf8")); } catch {}
+    // A file that is there but does not parse (Claude Code halfway through writing it) is left
+    // alone: writing {projects} over it would lose the rest. The next start tries again.
+    let text = "{}"; try { text = fs.readFileSync(f, "utf8"); } catch (e) { if (e.code !== "ENOENT") throw e; }
+    const c = JSON.parse(text);
     c.projects ??= {}; c.projects[process.argv[1]] ??= {};
+    if (c.projects[process.argv[1]].hasTrustDialogAccepted === true) process.exit();
     c.projects[process.argv[1]].hasTrustDialogAccepted = true;
-    fs.writeFileSync(f, JSON.stringify(c, null, 2));
+    fs.writeFileSync(f + ".tmp", JSON.stringify(c, null, 2)); fs.renameSync(f + ".tmp", f);
   ' "$1" 2>/dev/null || log "couldn't mark $1 trusted"
 }
 
@@ -457,7 +461,7 @@ case "${1:-}" in
     plain "$name"
     dir="$WORK/$name"
     if [ ! -d "$dir" ]; then
-      git clone ${4:+-b "$4"} "$url" "$dir" || die "cloning $url failed"
+      git clone ${4:+-b "$4"} -- "$url" "$dir" || die "cloning $url failed"
       setup "$dir"
     fi
     supervise_folder "$dir"
