@@ -185,6 +185,17 @@ Switching a new box over: a private repo can't be cloned before `rc.sh login`. S
 | `CHECK_EVERY` | `15` | seconds between checks |
 | `UPDATE_EVERY` | `3600` | seconds between pulls; `0` turns them off |
 
+## Related projects
+
+By the same maker, and made to work together.
+
+<table>
+<tr>
+<td width="96"><a href="https://sitekeeper.thomassidor.com/"><img src="website/related/sitekeeper.svg" width="80" alt="sitekeeper"></a></td>
+<td><a href="https://sitekeeper.thomassidor.com/"><b>sitekeeper</b></a>: Hosting you can rebuild from git: DNS zones as YAML, one hardened Hetzner server running Caddy, and static sites deployed in atomic releases, all through one command, hostctl.<br><i>A session on the box can deploy a website with sitekeeper's hostctl, straight from the Claude app.</i></td>
+</tr>
+</table>
+
 ## Contributing
 
 ### Testing a change
