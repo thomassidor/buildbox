@@ -1,0 +1,190 @@
+#!/usr/bin/env bash
+# Tests rc.sh with a stand-in `claude`, in a scratch folder with a tmux server of its own:
+#   ./test.sh            all of them (about a minute)
+#   ./test.sh <name>...  some of them (the test_* functions below, without test_)
+#
+# It can't reach a live box: started with anything of one in the environment (a session on a box
+# has the live TMUX and STATE), it starts itself again under `env -i`, so every tmux command goes to
+# the scratch server and every list is the scratch one. Needs tmux, git, node and flock.
+set -u
+
+if [ -n "${TMUX:-}${STATE:-}${TMUX_TMPDIR:-}${BOX_CONFIG:-}" ] || [ -z "${BUILDBOX_TEST:-}" ]; then
+  exec env -i BUILDBOX_TEST=1 PATH="$PATH" LANG=C.UTF-8 bash "$0" "$@"
+fi
+
+BOX="$(cd "$(dirname "$0")" && pwd)"
+T="$(mktemp -d)"
+export TMUX_TMPDIR="$T/tmux" HOME="$T/home0"
+mkdir -p "$TMUX_TMPDIR" "$HOME" "$T/bin" "$T/work"
+
+# The stand-ins: `claude` runs until $T/fail is there; the installers fail at once (no downloads).
+cat > "$T/bin/claude" <<EOF
+#!/usr/bin/env bash
+case "\$1" in
+  auth) [ ! -e "$T/logged-out" ] ;;
+  remote-control) echo "remote control in \$PWD"; [ -e "$T/fail" ] && exit 69; exec sleep 100000 ;;
+  *) exit 0 ;;
+esac
+EOF
+for c in apt-get npm npx curl; do printf '#!/bin/sh\nexit 1\n' > "$T/bin/$c"; done
+chmod +x "$T/bin"/*
+export PATH="$T/bin:$PATH" GIT_CONFIG_GLOBAL="$T/gitconfig"
+git config --global user.name test; git config --global user.email test@example.com
+git config --global init.defaultBranch main; git config --global protocol.file.allow always
+
+# The box: /work is $T/work, the base folder a plain folder in it (no updates unless a test asks).
+export WORK="$T/work" BOX_HOME="$T/work/home" CLAUDE_BIN="$T/bin/claude" TMUX_SESSION=test \
+  CHECK_EVERY=1 UPDATE_EVERY=0 BOX_CONFIG="$T/work/base"
+mkdir -p "$BOX_CONFIG"
+STATE_DIR="$BOX_CONFIG/state"
+RC="$BOX/rc.sh"
+SUP=""
+
+cleanup() {
+  [ -n "$SUP" ] && kill "$SUP" 2>/dev/null
+  # Only ever the scratch server: its socket is under $T.
+  case "$TMUX_TMPDIR" in "$T"/*) tmux kill-server 2>/dev/null ;; esac
+  rm -rf "$T"
+}
+trap cleanup EXIT
+
+passed=0 failed=0
+ok() { passed=$((passed + 1)); echo "  ok    $1"; }
+bad() { failed=$((failed + 1)); echo "  FAIL  $1"; }
+# check <what> <command...>: the command succeeds.
+check() { local what="$1"; shift; if "$@" >/dev/null 2>&1; then ok "$what"; else bad "$what"; fi; }
+# eventually <what> <command...>: the command succeeds within 15 seconds.
+eventually() {
+  local what="$1" i; shift
+  for i in $(seq 30); do "$@" >/dev/null 2>&1 && { ok "$what"; return; }; sleep 0.5; done
+  bad "$what"
+}
+rc() { bash "$RC" "$@"; }
+listed() { rc list | grep -qx "$1"; }
+logged() { grep -qE "$1" "$STATE_DIR/rc.log"; }
+window_count() { tmux list-windows -t test -F '#{window_name}' 2>/dev/null | grep -cxF "$1"; }
+
+start_supervisor() {
+  bash "$RC" supervise >> "$T/supervisor.out" 2>&1 &
+  SUP=$!
+}
+stop_supervisor() { [ -n "$SUP" ] && kill "$SUP" 2>/dev/null; wait "$SUP" 2>/dev/null; SUP=""; }
+
+# A repo to clone: $T/src/<name>, with what's given as file=content pairs, committed.
+make_repo() {
+  local dir="$T/src/$1" pair; shift
+  mkdir -p "$dir" && git -C "$dir" init -q
+  for pair in "$@"; do
+    mkdir -p "$(dirname "$dir/${pair%%=*}")"
+    printf '%s\n' "${pair#*=}" > "$dir/${pair%%=*}"
+    case "${pair%%=*}" in *.sh) chmod +x "$dir/${pair%%=*}" ;; esac
+  done
+  touch "$dir/README"; git -C "$dir" add -A && git -C "$dir" commit -qm init
+}
+
+test_help() {
+  check "no command prints the help and fails" bash -c "! bash '$RC' && bash '$RC' | grep -q 'rc.sh supervise'"
+  check "the help touches nothing" test ! -e "$STATE_DIR"
+}
+
+test_supervise() {
+  start_supervisor
+  eventually "the base folder's Remote Control starts" listed "running  $BOX_CONFIG"
+  check "home moved to the volume" test -d "$BOX_HOME"
+  eventually "the base folder is trusted" grep -q "\"$BOX_CONFIG\"" "$BOX_HOME/.claude.json"
+  check "settings applied" grep -q '"defaultMode": "auto"' "$BOX_HOME/.claude/settings.json"
+  check "instructions applied" cmp -s "$BOX/claude-user.md" "$BOX_HOME/.claude/CLAUDE.md"
+  tmux kill-window -t "test:base"
+  eventually "a closed window comes back" listed "running  $BOX_CONFIG"
+  check "only one window per folder" test "$(window_count base)" = 1
+}
+
+test_clone() {
+  make_repo app ".buildbox/setup.sh=touch set-up"
+  check "clone" rc clone "$T/src/app"
+  check "it was set up" test -e "$WORK/app/set-up"
+  check "it's on the list and running" listed "running  $WORK/app"
+  check "a name with a dot" rc clone "$T/src/app" app-1.2.0
+  check "it runs" listed "running  $WORK/app-1.2.0"
+  check "a name with a slash is refused" bash -c "! bash '$RC' clone '$T/src/app' a/b"
+}
+
+test_add() {
+  make_repo lib
+  rc clone "$T/src/lib" >/dev/null 2>&1
+  check "add makes a worktree" rc add lib feature
+  check "on a branch of its own" test "$(git -C "$WORK/lib-feature" branch --show-current)" = feature
+  check "it runs" listed "running  $WORK/lib-feature"
+  check "add without a clone is refused" bash -c "! bash '$RC' add nothing x"
+}
+
+test_service() {
+  make_repo web ".buildbox/serve.sh=echo serving; exec sleep 100000"
+  rc clone "$T/src/web" >/dev/null 2>&1
+  eventually "its service runs" listed "running  $WORK/web (service)"
+  local before; before="$(tmux list-windows -t test -F '#{window_name} #{window_id}' | grep '^web~serve ')"
+  check "restart" rc restart web
+  check "a new service window" bash -c "[ \"\$(tmux list-windows -t test -F '#{window_name} #{window_id}' | grep '^web~serve ')\" != '$before' ]"
+  check "restart without a service is refused" bash -c "! bash '$RC' restart lib"
+  check "logs shows its screen" bash -c "bash '$RC' logs web | grep -q 'remote control in $WORK/web'"
+}
+
+test_remove() {
+  make_repo gone
+  rc clone "$T/src/gone" >/dev/null 2>&1
+  check "remove" rc remove gone
+  check "off the list" bash -c "! grep -qx '$WORK/gone' '$STATE_DIR/folders'"
+  eventually "its window is gone" test "$(window_count gone)" = 0
+  check "the folder stays" test -d "$WORK/gone"
+  check "the base folder can't be removed" bash -c "! bash '$RC' remove base"
+}
+
+test_backoff() {
+  touch "$T/fail"
+  make_repo flaky
+  rc clone "$T/src/flaky" >/dev/null 2>&1
+  eventually "a quick exit is logged" logged "flaky: remote-control exited \(69\)"
+  eventually "it backs off" logged "flaky: .* restarting in [1-9][0-9]s"
+  rm "$T/fail"
+}
+
+# The public repo on its own: a clone of it as the base folder, updated from its origin.
+test_update() {
+  stop_supervisor
+  local origin="$T/origin.git" base="$T/work/buildbox"
+  git init -q --bare "$origin"
+  git clone -q "$origin" "$T/seed" 2>/dev/null
+  cp "$BOX/rc.sh" "$BOX/claude-settings.json" "$BOX/claude-user.md" "$T/seed/"
+  git -C "$T/seed" add -A && git -C "$T/seed" commit -qm one && git -C "$T/seed" push -q origin HEAD:main
+  git clone -q "$origin" "$base"
+  (
+    export BOX_CONFIG="$base" UPDATE_EVERY=2 RC="$base/rc.sh" STATE_DIR="$base/state"
+    start_supervisor
+    eventually "the clone's Remote Control starts" bash -c "bash '$base/rc.sh' list | grep -qx 'running  $base'"
+    echo "# a change" >> "$T/seed/rc.sh"
+    git -C "$T/seed" commit -qam two && git -C "$T/seed" push -q origin HEAD:main
+    eventually "an update pulls it" logged "update: $base at"
+    eventually "a new rc.sh restarts the supervisor" logged "rc.sh changed, supervisor restarting"
+    check "the window kept running" test "$(window_count buildbox)" = 1
+    echo "# local" >> "$base/claude-user.md"
+    echo "# another" >> "$T/seed/claude-user.md"
+    git -C "$T/seed" commit -qam three && git -C "$T/seed" push -q origin HEAD:main
+    eventually "a pull blocked by local changes is logged" logged "update: pulling $base failed"
+    kill "$SUP" 2>/dev/null; pkill -f "$base/rc.sh supervise" 2>/dev/null
+    echo "$passed $failed" > "$T/sub"
+  )
+  read -r p f < "$T/sub"; passed=$p failed=$f
+}
+
+ALL="help supervise clone add service remove backoff update"
+for t in ${*:-$ALL}; do
+  echo "== $t"
+  case " $ALL " in *" $t "*) ;; *) echo "no test $t"; failed=$((failed + 1)); continue ;; esac
+  # The supervisor runs for every test after the first that needs it.
+  [ "$t" != help ] && [ "$t" != update ] && [ -z "$SUP" ] && start_supervisor
+  "test_$t"
+done
+
+echo "== $passed passed, $failed failed"
+if [ "$failed" -gt 0 ]; then echo "-- rc.log:"; tail -n 30 "$STATE_DIR/rc.log" 2>/dev/null; fi
+[ "$failed" = 0 ]
