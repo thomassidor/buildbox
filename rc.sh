@@ -361,7 +361,8 @@ update() {
 
 # Alerts, when state/alert-url has a URL: a Remote Control or service that keeps exiting within
 # HEALTHY_AFTER seconds, or the hourly update that keeps failing, for ALERT_AFTER seconds (and at
-# least twice), is sent to it as a plain-text POST (ntfy's Title header for the title), and sent
+# least twice), is sent to it as a plain-text POST (ntfy's Title header for the title), or in the
+# URL where it says {text}, and sent
 # again once it works. state/failing/<name> gets a line (the time) per failure; a run that lasts or
 # a pull that works removes it. <name> is a window's name, or ~update.
 FAILING="$STATE/failing"
@@ -376,11 +377,18 @@ alert_what() {
   esac
 }
 
+# A URL with {text} in it gets the title and the message there, URL-encoded, by GET (a webhook that
+# reads the text from a query parameter, such as ?tag={text}); any other gets them POSTed.
 alert_send() {
-  local url out
+  local url out text
   url="$(head -n 1 "$STATE/alert-url" 2>/dev/null)"
-  out="$(curl -fsS -m 20 -H "Title: $1" -H "Content-Type: text/plain; charset=utf-8" \
-    --data-binary "$2" -- "$url" 2>&1 >/dev/null)" || { log "alert: sending failed: $out"; return 1; }
+  if [[ "$url" == *"{text}"* ]]; then
+    text="$(node -p 'encodeURIComponent(process.argv[1])' "$1"$'\n'"$2")" || return 1
+    out="$(curl -fsS -m 20 -- "${url//\{text\}/$text}" 2>&1 >/dev/null)"
+  else
+    out="$(curl -fsS -m 20 -H "Title: $1" -H "Content-Type: text/plain; charset=utf-8" \
+      --data-binary "$2" -- "$url" 2>&1 >/dev/null)"
+  fi || { log "alert: sending failed: $out"; return 1; }
 }
 
 check_alerts() {

@@ -220,7 +220,17 @@ test_alerts() {
   WITHIN=40 eventually "once it runs, it says it works again" grep -q "down's Remote Control works again" "$T/sent"
   check "nothing left noted" test ! -e "$STATE_DIR/failing/down" -a ! -e "$STATE_DIR/failing/down.alerted"
   check "a working folder sends nothing" bash -c "! grep -q 'base' '$T/sent'"
-  rc remove down >/dev/null; stop_supervisor; rm "$STATE_DIR/alert-url"
+  rc remove down >/dev/null; stop_supervisor
+
+  # A URL with {text}: the message goes in it, URL-encoded.
+  echo "https://hooks.example/abc/event?tag={text}" > "$STATE_DIR/alert-url"
+  : > "$T/sent"
+  make_repo down2 ".fail=x"
+  ALERT_AFTER=2 HEALTHY_AFTER=3 start_supervisor
+  HEALTHY_AFTER=3 rc clone "$T/src/down2" >/dev/null 2>&1
+  eventually "a {text} URL gets the message in it" grep -q "^https://hooks.example/abc/event?tag=.*down2's%20Remote%20Control%20keeps%20failing%0A" "$T/sent"
+  check "by GET, with no body" bash -c "! grep -q -- --data-binary '$T/sent'"
+  rc remove down2 >/dev/null; stop_supervisor; rm "$STATE_DIR/alert-url"
 }
 
 # The public repo on its own: a clone of it as the base folder, updated from its origin.
