@@ -53,6 +53,8 @@ CLAUDE_BIN="${CLAUDE_BIN:-claude}"
 TMUX_SESSION="${TMUX_SESSION:-rc}"
 CHECK_EVERY="${CHECK_EVERY:-15}"
 UPDATE_EVERY="${UPDATE_EVERY:-3600}"   # seconds between pulls of this repo; 0 turns them off
+HEALTHY_AFTER="${HEALTHY_AFTER:-60}"   # seconds a run must last to count as up, not a quick exit
+ALERT_AFTER="${ALERT_AFTER:-900}"      # seconds something keeps failing before an alert goes out
 BOX_HOME="${BOX_HOME:-$WORK/home}"
 export TERM="${TERM:-xterm-256color}"
 
@@ -129,7 +131,7 @@ start_window() {
   [ "$what" = run ] && trust "$dir"
   # A tmux window gets the tmux server's environment, not ours, so the settings go along.
   printf -v cmd '%q ' env "HOME=$HOME" "WORK=$WORK" "STATE=$STATE" "BOX_HOME=$BOX_HOME" "BOX_CONFIG=$CONFIG" \
-    "CLAUDE_BIN=$CLAUDE_BIN" "TMUX_SESSION=$TMUX_SESSION" bash "$BOX/rc.sh" "$what" "$dir"
+    "CLAUDE_BIN=$CLAUDE_BIN" "TMUX_SESSION=$TMUX_SESSION" "HEALTHY_AFTER=$HEALTHY_AFTER" bash "$BOX/rc.sh" "$what" "$dir"
   if tmux has-session -t "$TMUX_SESSION" 2>/dev/null; then
     tmux new-window -d -t "$TMUX_SESSION" -n "$name" "$cmd"
   else
@@ -147,14 +149,17 @@ run() { keep_running "$1" "$(window "$1")" remote-control "$CLAUDE_BIN" remote-c
 serve() { keep_running "$1" "$(serve_window "$1")" serve.sh ./.buildbox/serve.sh; }
 
 keep_running() {
-  local dir="$1" name="$2" what="$3" began took code quick=0 wait
+  local dir="$1" name="$2" what="$3" began took code quick=0 wait watcher
   shift 3
   cd "$dir" || exit 1
   while true; do
-    began=$SECONDS
+    began=$SECONDS watcher=""
+    # While it's failing, a run that lasts is what ends it (for the alerts), not only its exit.
+    if [ -e "$FAILING/$name" ]; then ( sleep "$HEALTHY_AFTER"; working "$name" ) & watcher=$!; fi
     "$@"
     code=$? took=$((SECONDS - began))
-    if [ "$took" -lt 60 ]; then quick=$((quick + 1)); else quick=0; fi
+    [ -n "$watcher" ] && kill "$watcher" 2>/dev/null
+    if [ "$took" -lt "$HEALTHY_AFTER" ]; then quick=$((quick + 1)); failing "$name"; else quick=0; working "$name"; fi
     wait=$((5 << (quick > 6 ? 6 : quick))); [ "$wait" -gt 300 ] && wait=300
     [ "$quick" -le 1 ] && wait=5
     log "$name: $what exited ($code) after ${took}s, restarting in ${wait}s"
@@ -326,20 +331,22 @@ update() {
   local before after pin moved=0 sum
   before="$(git -C "$CONFIG" rev-parse HEAD 2>/dev/null)" || return 0
   sum="$(rc_sums)"
-  git -C "$CONFIG" pull --ff-only -q >/dev/null 2>&1 || { log "update: pulling $CONFIG failed (local changes?)"; return 0; }
+  git -C "$CONFIG" pull --ff-only -q >/dev/null 2>&1 ||
+    { log "update: pulling $CONFIG failed (local changes?)"; failing "~update"; return 0; }
   after="$(git -C "$CONFIG" rev-parse HEAD)"
   [ "$before" != "$after" ] && log "update: $CONFIG at ${after:0:7}"
+  working "~update"
   # Checked every time, so a move skipped for local changes happens once they're gone.
   if [ "$CONFIG" != "$BOX" ]; then
     pin="$(git -C "$CONFIG" rev-parse "HEAD:$(realpath --relative-to="$CONFIG" "$BOX")" 2>/dev/null)"
     if [ -n "$pin" ] && [ "$pin" != "$(git -C "$BOX" rev-parse HEAD 2>/dev/null)" ]; then
       # A session editing the submodule in place would lose its work: then it waits.
       if [ -n "$(git -C "$BOX" status --porcelain 2>/dev/null)" ]; then
-        log "update: $BOX has local changes; not moved to ${pin:0:7}"
+        log "update: $BOX has local changes; not moved to ${pin:0:7}"; failing "~update"
       elif git -C "$CONFIG" submodule update --init -q >/dev/null 2>&1; then
         log "update: $BOX at ${pin:0:7}"; moved=1
       else
-        log "update: moving $BOX to ${pin:0:7} failed"
+        log "update: moving $BOX to ${pin:0:7} failed"; failing "~update"
       fi
     fi
   fi
@@ -350,6 +357,63 @@ update() {
     log "update: rc.sh changed, supervisor restarting"
     exec bash "$BOX/rc.sh" supervise
   fi
+}
+
+# Alerts, when state/alert-url has a URL: a Remote Control or service that keeps exiting within
+# HEALTHY_AFTER seconds, or the hourly update that keeps failing, for ALERT_AFTER seconds (and at
+# least twice), is sent to it as a plain-text POST (ntfy's Title header for the title), and sent
+# again once it works. state/failing/<name> gets a line (the time) per failure; a run that lasts or
+# a pull that works removes it. <name> is a window's name, or ~update.
+FAILING="$STATE/failing"
+failing() { mkdir -p "$FAILING" && date +%s >> "$FAILING/$1"; }
+working() { rm -f "$FAILING/$1"; }
+
+alert_what() {
+  case "$1" in
+    "~update") echo "the hourly update of $CONFIG" ;;
+    *~serve) echo "${1%~serve}'s service" ;;
+    *) echo "$1's Remote Control" ;;
+  esac
+}
+
+alert_send() {
+  local url out
+  url="$(head -n 1 "$STATE/alert-url" 2>/dev/null)"
+  out="$(curl -fsS -m 20 -H "Title: $1" -H "Content-Type: text/plain; charset=utf-8" \
+    --data-binary "$2" -- "$url" 2>&1 >/dev/null)" || { log "alert: sending failed: $out"; return 1; }
+}
+
+check_alerts() {
+  [ -s "$STATE/alert-url" ] && [ -d "$FAILING" ] || return 0
+  local f name since last now host
+  now="$(date +%s)" host="$(hostname 2>/dev/null || echo buildbox)"
+  for f in "$FAILING"/*; do
+    [ -f "$f" ] || continue
+    name="${f##*/}"
+    case "$name" in
+      *.tried) continue ;;
+      *.alerted)
+        [ -e "${f%.alerted}" ] && continue
+        name="${name%.alerted}"; rm -f "$f"
+        alert_send "$host: $(alert_what "$name") works again" "$(alert_what "$name") works again." &&
+          log "alert: $name works again, sent"
+        continue ;;
+    esac
+    [ -e "$f.alerted" ] && continue
+    since="$(head -n 1 "$f")"
+    [ "$(wc -l < "$f")" -ge 2 ] && [ $((now - since)) -ge "$ALERT_AFTER" ] || continue
+    # A send that failed is tried again every 5 minutes.
+    [ -e "$f.tried" ] && [ $((now - $(stat -c %Y "$f.tried"))) -lt 300 ] && continue
+    touch "$f.tried"
+    if [ "$name" = "~update" ]; then last="$(grep -F ' update: ' "$STATE/rc.log" | tail -n 1)"
+    else last="$(grep -F " $name: " "$STATE/rc.log" | tail -n 1)"; fi
+    if alert_send "$host: $(alert_what "$name") keeps failing" \
+      "$(alert_what "$name") has failed $(wc -l < "$f") times since $(date -d "@$since" '+%F %H:%M').
+Last: ${last#* * }
+More: $([ "$name" = "~update" ] && echo "$STATE/rc.log" || echo "rc.sh logs ${name%~serve}")"; then
+      mv "$f.tried" "$f.alerted"; log "alert: $name keeps failing, sent"
+    fi
+  done
 }
 
 # rc.sh and the settings folder's (its entry, which runs this one).
@@ -440,7 +504,7 @@ case "${1:-}" in
       if [ "$UPDATE_EVERY" -gt 0 ] && [ $((SECONDS - last_update)) -ge "$UPDATE_EVERY" ]; then
         last_update=$SECONDS; update
       fi
-      ensure; trim_log
+      ensure; check_alerts; trim_log
       sleep "$CHECK_EVERY" & wait $!
     done
     ;;
@@ -513,6 +577,7 @@ case "${1:-}" in
     grep -qx "$dir" "$LIST" || die "$dir isn't on the list"
     grep -vx "$dir" "$LIST" > "$LIST.tmp"; mv "$LIST.tmp" "$LIST"
     stop "$dir"; stop_service "$dir"
+    rm -f "$FAILING/$(window "$dir")"* "$FAILING/$(serve_window "$dir")"*
     echo "$dir: off the list (the folder is still there)"
     ;;
   logs)
