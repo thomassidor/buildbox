@@ -177,6 +177,31 @@ test_backoff() {
   rm "$T/fail"
 }
 
+test_fixes() {
+  make_repo shaky ".buildbox/setup.sh=[ -e $T/setup-ok ] && touch set-up"
+  check "a failing setup fails the clone" bash -c "! bash '$RC' clone '$T/src/shaky'"
+  check "and leaves it off the list" bash -c "! grep -qx '$WORK/shaky' '$STATE_DIR/folders'"
+  touch "$T/setup-ok"
+  check "cloning again retries the setup" rc clone "$T/src/shaky"
+  check "now it's set up" test -e "$WORK/shaky/set-up"
+  rm "$WORK/shaky/set-up"
+  check "once listed, clone doesn't set up again" bash -c "bash '$RC' clone '$T/src/shaky' && [ ! -e '$WORK/shaky/set-up' ]"
+  check "cloning to the base folder's name leaves the list alone" bash -c "bash '$RC' clone '$T/src/shaky' base; ! grep -qx '$BOX_CONFIG' '$STATE_DIR/folders'"
+
+  local before pane
+  before="$(tmux list-windows -t test -F '#{window_name} #{window_id}' | grep '^shaky ')"
+  check "restart a Remote Control" rc restart shaky remote-control
+  eventually "it's a new window" bash -c "tmux list-windows -t test -F '#{window_name} #{window_id}' | grep '^shaky ' | grep -vqxF '$before'"
+  check "only one" test "$(window_count shaky)" = 1
+  check "the base folder's too" rc restart base remote-control
+  pane="$(tmux list-panes -t "$(tmux list-windows -t test -F '#{window_name} #{window_id}' | awk '$1 == "shaky" { print $2 }')" -F '#{pane_id}')"
+  check "but not the asking session's own" bash -c "! TMUX_PANE='$pane' bash '$RC' restart shaky remote-control"
+  check "an unknown restart is refused" bash -c "! bash '$RC' restart shaky everything"
+
+  seq 2500 > "$STATE_DIR/install.log"
+  eventually "install.log is trimmed" bash -c "[ \$(wc -l < '$STATE_DIR/install.log') = 1000 ]"
+}
+
 # The public repo on its own: a clone of it as the base folder, updated from its origin.
 test_update() {
   stop_supervisor
@@ -205,7 +230,7 @@ test_update() {
   read -r p f < "$T/sub"; passed=$p failed=$f
 }
 
-ALL="help harness supervise clone add service remove backoff update"
+ALL="help harness supervise clone add service remove backoff fixes update"
 for t in ${*:-$ALL}; do
   echo "== $t"
   case " $ALL " in *" $t "*) ;; *) echo "no test $t"; failed=$((failed + 1)); continue ;; esac

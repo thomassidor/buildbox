@@ -4,7 +4,8 @@
 #   rc.sh supervise                       the container's command: keeps a `claude remote-control`
 #                                         running in tmux for this folder and every one on the list
 #   rc.sh clone <git-url> [name] [branch] clones a repo to /work/<name> (default: the repo's name),
-#                                         sets it up and starts its Remote Control
+#                                         sets it up and starts its Remote Control (again for a folder
+#                                         that's there but not on the list: a setup that failed)
 #   rc.sh add <repo> <name> [branch]      a git worktree /work/<repo>-<name> of /work/<repo>, on a
 #                                         new branch <name> from origin/<branch> (default: the
 #                                         repo's current branch), set up, with its Remote Control
@@ -13,7 +14,9 @@
 #   rc.sh list                            the folders and whether each one's Remote Control runs
 #   rc.sh logs <folder> [lines]           the end of a folder's Remote Control screen (and its service's)
 #                                         and its log lines
-#   rc.sh restart <folder>                restarts a folder's service (not its Remote Control)
+#   rc.sh restart <folder> [remote-control]
+#                                         restarts a folder's service, or its Remote Control (which
+#                                         drops its sessions; not the one of the session asking)
 #   rc.sh login                           logs Claude Code and the GitHub CLI in (what isn't already),
 #                                         has git use gh's login and sets git's name: a new box's one step
 #   rc.sh install                         installs what the container lacks: tmux, Claude Code, the
@@ -352,10 +355,12 @@ update() {
 # rc.sh and the settings folder's (its entry, which runs this one).
 rc_sums() { cat "$BOX/rc.sh" "$CONFIG/rc.sh" 2>/dev/null | cksum; }
 
-# rc.log keeps its last 1000 lines.
+# rc.log and install.log keep their last 1000 lines.
 trim_log() {
-  local f="$STATE/rc.log"
-  [ -f "$f" ] && [ "$(wc -l < "$f")" -gt 2000 ] && tail -n 1000 "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+  local f
+  for f in "$STATE/rc.log" "$STATE/install.log"; do
+    [ -f "$f" ] && [ "$(wc -l < "$f")" -gt 2000 ] && tail -n 1000 "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+  done
   return 0
 }
 
@@ -409,10 +414,14 @@ unique() {
   return 0
 }
 
+# A folder that's there but not on the list is set up (again): a clone or add whose setup failed
+# stopped before the list, so running it again retries the setup.
+listed() { [ "$1" = "$CONFIG" ] || grep -qxF "$1" "$LIST"; }
+
 supervise_folder() {
   local dir="$1"
   unique "$dir"
-  grep -qx "$dir" "$LIST" || echo "$dir" >> "$LIST"
+  [ "$dir" = "$CONFIG" ] || grep -qxF "$dir" "$LIST" || echo "$dir" >> "$LIST"
   running "$dir" || start "$dir"
   echo "$dir: Remote Control running"
   if serves "$dir"; then service_running "$dir" || start_service "$dir"; echo "$dir: service running"; fi
@@ -448,12 +457,27 @@ case "${1:-}" in
     serve "${2:?usage: rc.sh serve <folder>}"
     ;;
   restart)
-    name="${2:?usage: rc.sh restart <folder>}"
+    name="${2:?usage: rc.sh restart <folder> [remote-control]}"
     dir="$WORK/$(basename "$name")"
+    [ "$(basename "$name")" = "$(window "$CONFIG")" ] && dir="$CONFIG"
     folders | grep -qx "$dir" || die "$dir isn't on the list"
-    serves "$dir" || die "$dir has no executable .buildbox/serve.sh"
-    stop_service "$dir"
-    start_service "$dir" && echo "$dir: service restarted"
+    case "${3:-}" in
+      "")
+        serves "$dir" || die "$dir has no executable .buildbox/serve.sh"
+        stop_service "$dir"
+        start_service "$dir" && echo "$dir: service restarted"
+        ;;
+      remote-control)
+        # A session runs in its folder's window: restarting that would cut the session asking.
+        if [ -n "${TMUX_PANE:-}" ] &&
+          [ "$(tmux display-message -p -t "$TMUX_PANE" '#{session_name} #{window_name}' 2>/dev/null)" = "$TMUX_SESSION $(window "$dir")" ]; then
+          die "$dir is this session's own Remote Control; restart it from another folder's session or a terminal"
+        fi
+        stop "$dir"
+        start "$dir" && echo "$dir: Remote Control restarted (its sessions dropped; open them again in the app)"
+        ;;
+      *) die "usage: rc.sh restart <folder> [remote-control]" ;;
+    esac
     ;;
   clone)
     url="${2:?usage: rc.sh clone <git-url> [name] [branch]}"
@@ -462,8 +486,8 @@ case "${1:-}" in
     dir="$WORK/$name"
     if [ ! -d "$dir" ]; then
       git clone ${4:+-b "$4"} -- "$url" "$dir" || die "cloning $url failed"
-      setup "$dir"
     fi
+    listed "$dir" || setup "$dir"
     supervise_folder "$dir"
     ;;
   add)
@@ -478,8 +502,8 @@ case "${1:-}" in
       git -C "$src" fetch origin "$base" || die "fetching $base failed"
       git -C "$src" worktree add -b "$name" "$dir" "origin/$base" 2>/dev/null ||
         git -C "$src" worktree add "$dir" "$name" || die "making the worktree failed"
-      setup "$dir"
     fi
+    listed "$dir" || setup "$dir"
     supervise_folder "$dir"
     ;;
   remove)
