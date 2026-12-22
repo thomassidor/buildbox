@@ -112,6 +112,7 @@ How it works:
 - **Its own copy.** A task gets a worktree in `/work/.tasks/<project>-<id>`, on a new branch from the newest commit of the branch the project's folder is on (or `--base <branch>`). It's set up like a cloned repo.
 - **It ends with a pull request.** The session tests its work, opens a pull request and marks the task `review`, or `stuck` when it needs an answer. It doesn't merge or deploy.
 - **Order.** `--after <id>` holds a task back until another is done. At most 3 run at once (`TASKS_MAX`).
+- **Model and effort.** Name them when you add a task (*"… with Opus, effort high"*) and its session runs with them, also when it's started again: `--model <model>` (an alias such as `opus`, or a full name such as `claude-opus-5-6`) and `--effort <level>` (`low`, `medium`, `high`, `xhigh` or `max`). Without them a task gets Claude Code's defaults. `rc.sh task edit` changes them; for a session that's running, that counts from its next start.
 - **After a restart** of the container, a task that was running shows as `stopped`. Starting it again goes on with the same conversation.
 - **Tidying up.** An hour after a task is done or in review, its session closes. A finished task's worktree goes too, unless it has work that isn't committed or pushed. Its branch stays.
 

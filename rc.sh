@@ -574,7 +574,7 @@ login() {
 }
 
 # Tasks: a queue for every project, one folder a task in state/tasks/<id>, one file a field (status,
-# project, title, details, after, base, session, note ...). A task only starts when someone runs
+# project, title, details, after, base, model, effort, session ...). A task only starts when someone runs
 # `task start`; then it is a Claude Code session of its own, in a worktree of its project
 # (/work/.tasks/<project>-<id>, on a branch task-<id>-...), in the window task~<id>, and with Remote
 # Control, so it's in the Claude app like any other. The session says itself how it ended.
@@ -584,12 +584,14 @@ TASK_TREES="$WORK/.tasks"
 task_help() {
   cat <<'EOF'
 rc.sh task add <project> <title> [details | -] [--after <id>[,<id>]] [--base <branch>]
+            [--model <model>] [--effort <level>]
                               puts a task in the queue (-: the details come from stdin; --after: it can't
                               start before those are done; --base: start from this branch, not the one the
-                              project's folder is on)
+                              project's folder is on; --model: an alias, such as opus, or a full name;
+                              --effort: low, medium, high, xhigh or max; without them, Claude Code's own)
 rc.sh task list [all]         the open tasks, in the queue's order (all: the finished ones too)
 rc.sh task show <id>          everything about one
-rc.sh task edit <id> <title> [details | -] [--after ...] [--base ...]
+rc.sh task edit <id> <title> [details | -] [--after ...] [--base ...] [--model ...] [--effort ...]
 rc.sh task next <id>          to the front of the queue
 rc.sh task start <id>...      starts it as a Claude Code session of its own (or goes on with it)
 rc.sh task review <id> [note] its work waits for a review (a pull request)
@@ -642,24 +644,34 @@ task_waits_for() {
   for dep in $(task_get "$1" after); do [ "$(task_get "$dep" status)" = "done" ] || printf ' #%s' "$dep"; done
 }
 
-# Splits what add and edit get into opt_after, opt_base and rest (the caller's locals).
+# Splits what add and edit get into opt_after, opt_base, opt_model, opt_effort and rest (the caller's
+# locals).
 task_options() {
-  opt_after="" opt_base="" rest=()
+  opt_after="" opt_base="" opt_model="" opt_effort="" rest=()
   while [ $# -gt 0 ]; do
     case "$1" in
       --after) opt_after="${2:?--after needs an id}"; opt_after="${opt_after//[#,]/ }"; shift 2 ;;
       --base) opt_base="${2:?--base needs a branch}"; shift 2 ;;
+      --model) opt_model="${2:?--model needs a model}"; shift 2 ;;
+      --effort) opt_effort="${2:?--effort needs a level}"; shift 2 ;;
       --*) die "unknown option $1" ;;
       *) rest+=("$1"); shift ;;
     esac
   done
   local dep
   for dep in $opt_after; do task_there "$dep"; done
+  # Which models there are is Claude Code's to know; this only catches a name such as "Opus 5".
+  [[ "$opt_model" =~ ^([[:alnum:]][^[:space:]]*)?$ ]] ||
+    die "no model '$opt_model': use an alias, such as opus, or a full name, such as claude-opus-5-6"
+  case "$opt_effort" in
+    ""|low|medium|high|xhigh|max) ;;
+    *) die "no effort '$opt_effort': it's low, medium, high, xhigh or max" ;;
+  esac
   [ ${#rest[@]} -le 3 ] || die "too many arguments: put the title and the details in quotes"
 }
 
 task_add() {
-  local opt_after opt_base rest project title details id
+  local opt_after opt_base opt_model opt_effort rest project title details id
   task_options "$@"
   project="${rest[0]:?usage: rc.sh task add <project> <title> [details | -]}"
   title="${rest[1]:?usage: rc.sh task add <project> <title> [details | -]}" details="${rest[2]:-}"
@@ -673,19 +685,22 @@ task_add() {
   mkdir "$TASKS/$id" || exit 1
   task_set "$id" project "$project"; task_set "$id" title "${title//$'\n'/ }"; task_set "$id" details "$details"
   task_set "$id" order "$id"; task_set "$id" after "$opt_after"; task_set "$id" base "$opt_base"
+  task_set "$id" model "$opt_model"; task_set "$id" effort "$opt_effort"
   task_set "$id" created "$(date '+%F %H:%M')"
   task_set "$id" status queued
   echo "#$id queued for $project: $title"
 }
 
 task_edit() {
-  local id="$1" opt_after opt_base rest; shift
+  local id="$1" opt_after opt_base opt_model opt_effort rest; shift
   task_options "$@"
-  [ -n "${rest[0]:-}" ] || die "usage: rc.sh task edit <id> <title> [details | -] [--after ...] [--base ...]"
+  [ -n "${rest[0]:-}" ] || die "usage: rc.sh task edit <id> <title> [details | -] [--after ...] [--base ...] [--model ...] [--effort ...]"
   task_set "$id" title "${rest[0]//$'\n'/ }"
   case "${rest[1]:-}" in "") ;; -) task_set "$id" details "$(cat)" ;; *) task_set "$id" details "${rest[1]}" ;; esac
   [ -z "$opt_after" ] || task_set "$id" after "$opt_after"
   [ -z "$opt_base" ] || task_set "$id" base "$opt_base"
+  [ -z "$opt_model" ] || task_set "$id" model "$opt_model"
+  [ -z "$opt_effort" ] || task_set "$id" effort "$opt_effort"
   echo "#$id changed"
 }
 
@@ -705,7 +720,7 @@ task_show() {
   local id="$1" f value
   echo "#$id $(task_get "$id" title)"
   echo "status: $(task_state "$id")"
-  for f in project after base branch created started ended note; do
+  for f in project after base model effort branch created started ended note; do
     value="$(task_get "$id" "$f")"; [ -n "$value" ] && echo "$f: $value"
   done
   [ -d "$(task_dir "$id")" ] && echo "folder: $(task_dir "$id")"
@@ -760,11 +775,14 @@ task_start() {
 # What runs in a task's window: its project's setup the first time, then its session. Started again,
 # the session goes on where it was. When it ends, so does the window.
 task_run() {
-  local id="$1" dir prompt rcsh extra="" began
+  local id="$1" dir prompt rcsh extra="" began model effort options=()
   dir="$(task_dir "$id")" rcsh="$(entry)"; cd "$dir" || exit 1
+  model="$(task_get "$id" model)" effort="$(task_get "$id" effort)"
+  [ -z "$model" ] || options+=(--model "$model")
+  [ -z "$effort" ] || options+=(--effort "$effort")
   if [ -e "$TASKS/$id/began" ]; then
     began=$SECONDS
-    "$CLAUDE_BIN" --resume "$(task_get "$id" session)" --remote-control "$(task_session_name "$id")" \
+    "$CLAUDE_BIN" --resume "$(task_get "$id" session)" --remote-control "$(task_session_name "$id")" "${options[@]}" \
       "Task #$id was started again. Go on where you left off; '$rcsh task show $id' has the task as it is now."
     # Gone at once: there was no such conversation (it ended before its first turn), so a new one.
     if [ $((SECONDS - began)) -ge 20 ]; then log "$(task_window "$id"): its session ended"; return 0; fi
@@ -782,7 +800,8 @@ Project: $(task_get "$id" project). Folder: $dir. Branch: $(task_get "$id" branc
 ${extra:+$extra
 }
 $(task_get "$id" details)"
-  "$CLAUDE_BIN" --session-id "$(task_get "$id" session)" --remote-control "$(task_session_name "$id")" "$prompt"
+  "$CLAUDE_BIN" --session-id "$(task_get "$id" session)" --remote-control "$(task_session_name "$id")" \
+    "${options[@]}" "$prompt"
   log "$(task_window "$id"): its session ended"
 }
 
