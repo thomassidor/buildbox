@@ -59,7 +59,7 @@ ALERT_AFTER="${ALERT_AFTER:-900}"      # seconds something keeps failing before 
 INSTALL_EVERY="${INSTALL_EVERY:-300}"  # seconds between tries to install tmux, Claude Code and gh
 TASKS_MAX="${TASKS_MAX:-3}"            # tasks whose sessions may run at the same time
 ROLLOUT_EVERY="${ROLLOUT_EVERY:-60}"   # seconds between tries to start a rollout that couldn't start
-TASK_LINGER="${TASK_LINGER:-3600}"     # seconds a finished task's session stays open
+TASK_LINGER="${TASK_LINGER:-3600}"     # seconds a finished task's session stays open after it was last used
 TASK_WAIT="${TASK_WAIT:-7000}"         # seconds `task wait` waits: just under the 2 hours that Claude Code
                                        # gives a background command in a Remote Control session, at most
 EXTRAS_TIMEOUT="${EXTRAS_TIMEOUT:-1800}" # seconds the other installs may take together
@@ -611,8 +611,10 @@ rc.sh task start <id>...      starts it as a Claude Code session of its own (or 
 rc.sh task review <id> [note] its work waits for a review (a pull request)
 rc.sh task stuck <id> [note]  it needs an answer
 rc.sh task done <id> [note]   it's finished: its session, "#<id>: <project>: <title>" in the Claude app,
-                              gets "DONE - " before its name there, if it's open, once it's idle
-rc.sh task cancel <id>        stops it; a copy with work that isn't committed is kept
+                              gets "DONE - " before its name there, if it's open, once it's idle, and
+                              is closed and archived there an hour after it was last used (TASK_LINGER)
+rc.sh task cancel <id>        stops it, and its session is archived in the app; a copy with work that
+                              isn't committed is kept
 rc.sh task wait <id>... [--told <id>[,<id>]] [--starts <id>[,<id>]]
                               waits until one of them no longer runs (review, stuck, done, cancelled, or
                               stopped: its session is gone) and prints how it ended, at once when it has
@@ -948,7 +950,9 @@ task_start() {
   if has_window "$(task_window "$id")"; then
     task_status "$id" running ""; echo "#$id is already open in the Claude app"; return 0
   fi
-  case "$(task_get "$id" status)" in done|cancelled) die "#$id is $(task_get "$id" status)" ;; esac
+  case "$(task_get "$id" status)" in done|cancelled)
+    die "#$id is $(task_get "$id" status) and its session closed: look for it among the app's archived sessions, and add a new task for more work" ;;
+  esac
   waits="$(task_waits_for "$id")"; [ -z "$waits" ] || die "#$id has to wait for$waits"
   for other in $(task_ids); do [ "$(task_state "$other")" = running ] && running=$((running + 1)); done
   [ "$running" -lt "$TASKS_MAX" ] || die "#$id: $running tasks run already, the most at once (TASKS_MAX)"
@@ -1097,19 +1101,27 @@ input_box() {
   printf '%s' "${text//[[:space:]]/}"
 }
 
-# The supervisor's: a finished task's session is closed after TASK_LINGER seconds (time to ask it
-# something), and its worktree taken away. One in review keeps its worktree, to go on with.
+# When a task was last active: when its status was written, or its session's conversation, if that was
+# later. Not whether it's idle: Claude Code calls a session with a forgotten background command busy.
+task_active() {
+  stat -c %Y "$TASKS/$1/status" "$HOME"/.claude/projects/*/"$(task_get "$1" session)".jsonl 2>/dev/null | sort -n | tail -n 1
+}
+
+# The supervisor's: a finished task's session is closed once nobody has used it for TASK_LINGER seconds
+# (time to ask it something), and its worktree taken away. Closing the window archives the session in the
+# Claude app: Claude Code does that itself when it ends, unless it's killed outright (SIGKILL), and takes
+# it back out when the conversation is resumed. So only a task that's done or cancelled is closed here.
 tidy_tasks() {
   local dir id status now
   now="$(date +%s)"
   for dir in "$TASKS"/*/; do
     [ -f "${dir}status" ] || continue
     status="$(<"${dir}status")"
-    case "$status" in done|cancelled|review) ;; *) continue ;; esac
+    case "$status" in done|cancelled) ;; *) continue ;; esac
     id="$(basename "$dir")"
-    [ "$(task_get "$id" tidied)" != yes ] && [ $((now - $(stat -c %Y "${dir}status"))) -ge "$TASK_LINGER" ] || continue
+    [ "$(task_get "$id" tidied)" != yes ] && [ $((now - $(task_active "$id"))) -ge "$TASK_LINGER" ] || continue
     stop_window "$(task_window "$id")"
-    [ "$status" = review ] || task_drop_tree "$id" ||
+    task_drop_tree "$id" ||
       log "$(task_window "$id"): $(task_tree_dir "$id") kept: it has work that isn't committed or pushed"
     task_set "$id" tidied yes
   done

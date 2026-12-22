@@ -380,9 +380,15 @@ test_task() {
   check "cancel" rc task cancel 2
   check "a copy with uncommitted work is kept" test -e "$WORK/.tasks/proj-2/set-up"
   check "its session is closed" test "$(window_count 'task~2')" = 0
-  touch -d '2 hours ago' "$dir/1/status"
-  eventually "a finished task's session is closed later" grep -qx yes "$dir/1/tidied"
+  # Its conversation, as Claude Code keeps it: written just now, someone is still talking to it.
+  local talk="$BOX_HOME/.claude/projects/-proj-1"; mkdir -p "$talk"; talk="$talk/$(cat "$dir/1/session").jsonl"
+  touch "$talk"; touch -d '2 hours ago' "$dir/1/status"; sleep 3
+  check "a finished task's session that was just used stays open" test "$(window_count 'task~1')" = 1
+  check "with its copy" test -e "$tree"
+  touch -d '2 hours ago' "$talk"
+  eventually "one that wasn't is closed" grep -qx yes "$dir/1/tidied"
   check "and it is" test "$(window_count 'task~1')" = 0
+  check "starting it then says where it is" bash -c "bash '$RC' task start 1 2>&1 | grep -q 'archived'"
   check "its clean copy is gone" test ! -e "$tree"
   check "its branch isn't" git -C "$WORK/proj" rev-parse --verify task-1-fix-the-odd-bug-more
 
@@ -404,6 +410,9 @@ test_task() {
   eventually "started again, it goes on" grep -qx -- --resume "$T/task-args"
   check "with its model" test "$(arg_after --model)" = opus
   check "and the new effort" test "$(arg_after --effort)" = max
+  rc task review 4 >/dev/null 2>&1; touch -d '2 hours ago' "$dir/4/status"; sleep 3
+  check "in review, it stays open however long it takes" test "$(window_count 'task~4')" = 1
+  rc task start 4 >/dev/null 2>&1
   tmux kill-window -t "$(task_window_id 4)"; sleep 1
   : > "$T/task-args"; touch "$T/no-session"; rc task start 4 >/dev/null 2>&1
   eventually "begun again" grep -qx -- --session-id "$T/task-args"
