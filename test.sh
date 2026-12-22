@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tests rc.sh with a stand-in `claude`, in a scratch folder with a tmux server of its own:
-#   ./test.sh            all of them (about two minutes)
+#   ./test.sh            all of them (about three minutes)
+#   ./test.sh 2/3        the second of three parts (PARTS, at the end), as GitHub Actions runs them side by side
 #   ./test.sh <name>...  some of them (the test_* functions below, without test_)
 #
 # It can't reach a live box: started with anything of one in the environment (a session on a box
@@ -150,6 +151,8 @@ test_harness() {
   for _ in $(seq 20); do start_supervisor; stop_supervisor; done
   check "the scratch folders survive a supervisor killed at once" test -d "$T/work" -a -d "$S"
   check "tmux only ever gets the scratch socket" grep -qF -- "-S \"$SOCK\"" "$S/bin/tmux"
+  check "every test is in one of the parts, once" test "$(declare -F | sed -n 's/^declare -f test_//p' | sort)" = "$(tr ' ' '\n' <<< "$ALL" | sort)"
+  check "a part that isn't there is refused" bash -c "! bash '$BOX/test.sh' 9/9"
 }
 
 test_supervise() {
@@ -698,9 +701,25 @@ test_submodule() {
   read -r p f < "$T/sub"; passed=$p failed=$f
 }
 
-ALL="help harness supervise clone add service remove backoff fixes folders task names rollout alerts install update submodule"
+# The parts, each about as long as the others (GitHub's log has times), and together all there is. `task`
+# counts on the first ids, so it comes before the other tests that add tasks. With another number of parts,
+# .github/workflows/test.yml has to name them all: `1/3` is refused once there aren't three.
+PARTS=(
+  "help harness supervise clone add service remove task rollout"
+  "backoff fixes folders names"
+  "alerts install update submodule"
+)
+ALL="${PARTS[*]}"
 tests=("$@")
-[ ${#tests[@]} -gt 0 ] || read -ra tests <<< "$ALL"
+case "${1:-}" in
+  "") read -ra tests <<< "$ALL" ;;
+  */*)
+    part="${1%%/*}"
+    if [ "$#" != 1 ] || [ "${1#*/}" != "${#PARTS[@]}" ] || ! [[ "$part" =~ ^[1-9]$ ]] || [ "$part" -gt "${#PARTS[@]}" ]; then
+      echo "no part $*: there are ${#PARTS[@]}, 1/${#PARTS[@]} to ${#PARTS[@]}/${#PARTS[@]}"; exit 1
+    fi
+    read -ra tests <<< "${PARTS[part - 1]}" ;;
+esac
 for t in "${tests[@]}"; do
   echo "== $t"
   case " $ALL " in *" $t "*) ;; *) echo "no test $t"; failed=$((failed + 1)); continue ;; esac

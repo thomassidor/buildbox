@@ -266,9 +266,9 @@ By the same maker, and made to work together.
 
 ### Testing a change
 
-Run `./test.sh` (or `./test.sh clone update` for some of it). It starts `rc.sh` in a scratch folder, with a stand-in `claude` (a script that sleeps), its own tmux server and failing stand-ins for the installers. It checks the supervisor, `clone`, `add`, services, `remove`, the backoff, the task queue, rollouts, updates (a new `rc.sh` while windows run, a broken one, a submodule with local changes) and an install that fails at first. It needs tmux, git, node and flock, and takes about two minutes. Started from a session on a box, it restarts itself under `env -i`, so it can't reach the box's own tmux server or folder list. GitHub Actions runs it and shellcheck on every pull request.
+Run `./test.sh` (or `./test.sh clone update` for some of it). It starts `rc.sh` in a scratch folder, with a stand-in `claude` (a script that sleeps), its own tmux server and failing stand-ins for the installers. It checks the supervisor, `clone`, `add`, services, `remove`, the backoff, the task queue, rollouts, updates (a new `rc.sh` while windows run, a broken one, a submodule with local changes) and an install that fails at first. It needs tmux, git, node and flock, and takes about three minutes. Started from a session on a box, it restarts itself under `env -i`, so it can't reach the box's own tmux server or folder list. GitHub Actions runs it and shellcheck on every pull request, the tests in three parts side by side (`./test.sh 1/3` is the first).
 
-Add a test for a change to `rc.sh`: a `test_<name>` function in `test.sh`, and its name in `ALL`.
+Add a test for a change to `rc.sh`: a `test_<name>` function in `test.sh`, and its name in one of the `PARTS` at the end (the shortest one, so they stay about equally long).
 
 ### Website
 
