@@ -33,13 +33,13 @@ chmod +x "$S/bin/tmux"
 export BUILDBOX_TEST_RUN="$T" TMUX_TMPDIR="$S" HOME="$T/home0"
 mkdir -p "$HOME" "$T/bin" "$T/work"
 
-# The stand-ins: `claude` runs until $T/fail (or .fail in its folder) is there; the installers fail at once (no downloads);
+# The stand-ins: `claude` runs unless .fail is in its folder; the installers fail at once (no downloads);
 # `curl` (only alerts get that far) notes what it would send in $T/sent.
 cat > "$T/bin/claude" <<EOF
 #!/usr/bin/env bash
 case "\$1" in
   auth) [ ! -e "$T/logged-out" ] ;;
-  remote-control) echo "remote control in \$PWD"; [ -e "$T/fail" ] || [ -e .fail ] && exit 69; exec sleep 100000 ;;
+  remote-control) echo "remote control in \$PWD"; [ -e .fail ] && exit 69; exec sleep 100000 ;;
   --session-id|--resume)
     printf '%s\n' "\$PWD" "\$@" >> "$T/task-args"; echo "\$BUILDBOX_TASK" >> "$T/task-ids"
     [ "\$1" = --resume ] && [ -e "$T/no-session" ] && exit 1
@@ -204,12 +204,13 @@ test_remove() {
 }
 
 test_backoff() {
-  touch "$T/fail"
-  make_repo flaky
+  # Only this folder fails: a base folder that did would still be noted as failing in a later test.
+  make_repo flaky ".fail=x"
   rc clone "$T/src/flaky" >/dev/null 2>&1
   eventually "a quick exit is logged" logged "flaky: remote-control exited \(69\)"
   eventually "it backs off" logged "flaky: .* restarting in [1-9][0-9]s"
-  rm "$T/fail"
+  check "the base folder isn't noted as failing" test ! -e "$STATE_DIR/failing/base"
+  rc remove flaky >/dev/null 2>&1
 }
 
 test_fixes() {
