@@ -39,7 +39,7 @@ set -u
 help() { awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; }
 
 case "${1:-}" in
-  supervise|run|serve|clone|add|remove|restart|list|logs|login|install) ;;
+  supervise|run|serve|clone|add|remove|restart|list|logs|login|install|install-extras) ;;
   *) help; exit 1 ;;
 esac
 
@@ -55,6 +55,8 @@ CHECK_EVERY="${CHECK_EVERY:-15}"
 UPDATE_EVERY="${UPDATE_EVERY:-3600}"   # seconds between pulls of this repo; 0 turns them off
 HEALTHY_AFTER="${HEALTHY_AFTER:-60}"   # seconds a run must last to count as up, not a quick exit
 ALERT_AFTER="${ALERT_AFTER:-900}"      # seconds something keeps failing before an alert goes out
+INSTALL_EVERY="${INSTALL_EVERY:-300}"  # seconds between tries to install tmux, Claude Code and gh
+EXTRAS_TIMEOUT="${EXTRAS_TIMEOUT:-1800}" # seconds the other installs may take together
 BOX_HOME="${BOX_HOME:-$WORK/home}"
 export TERM="${TERM:-xterm-256color}"
 
@@ -75,7 +77,7 @@ if [ "$HOME" != "$BOX_HOME" ]; then
 fi
 
 # The base folder first, always, then the list.
-folders() { echo "$CONFIG"; grep -v '^\s*\(#\|$\)' "$LIST" | grep -vx "$CONFIG"; }
+folders() { echo "$CONFIG"; grep -v '^\s*\(#\|$\)' "$LIST" | grep -vxF "$CONFIG"; }
 
 # A window per folder, named after it, and one per service: <folder>~serve (no folder name has a ~).
 window() { basename "$1"; }
@@ -85,16 +87,23 @@ serves() { [ -x "$1/.buildbox/serve.sh" ]; }
 # The tmux ID of a window by its name. tmux can't target a name with a dot (app-1.2.0): it reads
 # what follows the dot as a pane.
 window_id() {
-  tmux list-windows -t "$TMUX_SESSION" -F '#{window_id} #{window_name}' 2>/dev/null |
+  tmux list-windows -t "=$TMUX_SESSION" -F '#{window_id} #{window_name}' 2>/dev/null |
     while read -r id name; do [ "$name" = "$1" ] && echo "$id"; done
 }
 
 has_window() {
-  tmux has-session -t "$TMUX_SESSION" 2>/dev/null &&
-    tmux list-windows -t "$TMUX_SESSION" -F '#{window_name}' | grep -qxF "$1"
+  tmux has-session -t "=$TMUX_SESSION" 2>/dev/null &&
+    tmux list-windows -t "=$TMUX_SESSION" -F '#{window_name}' | grep -qxF "$1"
 }
 running() { has_window "$(window "$1")"; }
 service_running() { has_window "$(serve_window "$1")"; }
+
+# Whether this command was started from the window with that name: a session runs in its folder's
+# window, so closing it would cut off the session asking.
+own_window() {
+  [ -n "${TMUX_PANE:-}" ] &&
+    [ "$(tmux display-message -p -t "$TMUX_PANE" '#{session_name} #{window_name}' 2>/dev/null)" = "$TMUX_SESSION $1" ]
+}
 
 # Claude Code asks whether to trust a folder the first time; a supervised one has
 # nobody to answer, so it's marked trusted (the key Claude Code keeps in ~/.claude.json).
@@ -113,31 +122,40 @@ trust() {
 }
 
 # The supervisor and a clone or add run at the same time can both find a folder not running;
-# the lock makes the second one see the first one's window, so a folder never gets two.
+# the lock makes the second one see the first one's window, so a folder never gets two. A folder
+# that `remove` took off the list since the caller looked isn't started.
 start() {
   # tmux's server lives on and would keep the lock, so what start_window runs gets it closed.
-  ( flock 9 && { running "$1" || start_window "$1" 9>&-; } ) 9>"$STATE/start.lock"
+  ( flock 9 && { running "$1" || { listed "$1" && start_window "$1" 9>&-; }; } ) 9>"$STATE/start.lock"
 }
 
 start_service() {
-  ( flock 9 && { service_running "$1" || start_window "$1" serve 9>&-; } ) 9>"$STATE/start.lock"
+  ( flock 9 && { service_running "$1" || { listed "$1" && start_window "$1" serve 9>&-; }; } ) 9>"$STATE/start.lock"
 }
 
 # A folder's window (`run`: its Remote Control) or its service's (`serve`).
 start_window() {
   local dir="$1" what="${2:-run}" name cmd
   if [ "$what" = serve ]; then name="$(serve_window "$dir")"; else name="$(window "$dir")"; fi
-  [ -d "$dir" ] || { log "$dir is missing; skipped"; return 1; }
+  if [ ! -d "$dir" ]; then not_started "$name" "$dir is missing (rc.sh remove $(window "$dir") takes it off the list)"; return 1; fi
   [ "$what" = run ] && trust "$dir"
   # A tmux window gets the tmux server's environment, not ours, so the settings go along.
   printf -v cmd '%q ' env "HOME=$HOME" "WORK=$WORK" "STATE=$STATE" "BOX_HOME=$BOX_HOME" "BOX_CONFIG=$CONFIG" \
     "CLAUDE_BIN=$CLAUDE_BIN" "TMUX_SESSION=$TMUX_SESSION" "HEALTHY_AFTER=$HEALTHY_AFTER" bash "$BOX/rc.sh" "$what" "$dir"
-  if tmux has-session -t "$TMUX_SESSION" 2>/dev/null; then
-    tmux new-window -d -t "$TMUX_SESSION" -n "$name" "$cmd"
+  # `=` and `:` name the session exactly: a bare name can also mean a window called that.
+  if tmux has-session -t "=$TMUX_SESSION" 2>/dev/null; then
+    tmux new-window -d -t "=$TMUX_SESSION:" -n "$name" "$cmd"
   else
     tmux new-session -d -s "$TMUX_SESSION" -n "$name" "$cmd"
-  fi
+  fi || { not_started "$name" "tmux couldn't open its window"; return 1; }
   log "$name: started in $dir"
+}
+
+# A window that can't be opened is tried again at every check: logged once, and counted twice, which
+# is what an alert needs. A run that lasts clears it.
+not_started() {
+  [ -e "$FAILING/$1" ] || log "$1: not started: $2"
+  [ "$(cat "$FAILING/$1" 2>/dev/null | wc -l)" -ge 2 ] || failing "$1"
 }
 
 # What runs in a folder's window: its Remote Control, started again when it exits; supervise
@@ -183,10 +201,11 @@ stop_window() {
 
 ensure() {
   local dir
+  command -v tmux >/dev/null || return 0
   while read -r dir; do
     running "$dir" || start "$dir"
     if serves "$dir"; then service_running "$dir" || start_service "$dir"
-    else stop_service "$dir"; fi
+    else stop_service "$dir"; forget "$(serve_window "$dir")"; fi
   done < <(folders)
 }
 
@@ -198,18 +217,32 @@ setup() {
   fi || die "setting up $dir failed"
 }
 
-# What the container lacks after it's re-created (the volume keeps the rest). Locked, as a login
-# typed into a new container's terminal can come while the supervisor is still installing.
-install_missing() {
-  ( flock 9 && install_missing_now 9>&- ) 9>"$STATE/install.lock"
+# What the container lacks after it's re-created (the volume keeps the rest), in two parts: what the
+# sessions can't do without (tmux, Claude Code, gh), and the rest, which the supervisor installs in the
+# background so no session waits for it. Locked, as a login typed into a new container's terminal can
+# come while the supervisor is still installing.
+install_missing() { install_essentials; install_extras; return 0; }
+
+essentials_there() { command -v tmux && command -v "$CLAUDE_BIN" && command -v gh; } >/dev/null
+
+install_essentials() {
+  essentials_there || ( flock 9 && install_essentials_now 9>&- ) 9>"$STATE/install.lock"
 }
 
-install_missing_now() {
+install_essentials_now() {
   command -v tmux >/dev/null || { log "installing tmux"; apt-get update -q && apt-get install -y -q tmux; } ||
     log "installing tmux failed"
   command -v "$CLAUDE_BIN" >/dev/null || { log "installing Claude Code"; npm install -g @anthropic-ai/claude-code; } ||
     log "installing Claude Code failed"
   command -v gh >/dev/null || install_gh || log "installing the GitHub CLI failed"
+  essentials_there
+}
+
+install_extras() {
+  ( flock 9 && install_extras_now 9>&- ) 9>"$STATE/install-extras.lock"
+}
+
+install_extras_now() {
   # `python` (python -m http.server, scripts that call python) and Pillow for the odd image snippet.
   { command -v python >/dev/null && python3 -c 'import PIL' 2>/dev/null; } ||
     { log "installing python-is-python3 and python3-pil"; apt-get update -q && apt-get install -y -q python-is-python3 python3-pil; } ||
@@ -218,6 +251,21 @@ install_missing_now() {
     log "installing knip and jscpd failed; see state/install.log"
   extra chromium && install_chromium
   return 0
+}
+
+# The supervisor's: tries the essentials until they're there (a network that isn't up yet), then
+# starts the rest in the background, with a time limit.
+installed=0 last_install=-$INSTALL_EVERY
+keep_installing() {
+  [ "$installed" = 0 ] && [ $((SECONDS - last_install)) -ge "$INSTALL_EVERY" ] || return 0
+  last_install=$SECONDS
+  if install_essentials; then
+    installed=1; working "~install"
+    { timeout "$EXTRAS_TIMEOUT" bash "$BOX/rc.sh" install-extras ||
+      log "installing the extras failed or took over ${EXTRAS_TIMEOUT}s; rc.sh install tries again"; } &
+  else
+    log "installing: tmux, Claude Code or gh is still missing; trying again in ${INSTALL_EVERY}s"; failing "~install"
+  fi
 }
 
 # The GitHub CLI, from GitHub's apt repository. Its login (~/.config/gh) is on the volume, and
@@ -327,37 +375,46 @@ apply_settings() {
 }
 
 # Pulls the base folder's repo (this one, or the settings folder's, which then moves this submodule
-# to the commit it pins); a new rc.sh takes over the supervisor (the windows keep running).
+# to the commit it pins); a new rc.sh takes over the supervisor (the windows keep running). ~update
+# counts as working only when all of it did.
 update() {
-  local before after pin moved=0 sum
+  local before after pin ok=1
   before="$(git -C "$CONFIG" rev-parse HEAD 2>/dev/null)" || return 0
-  sum="$(rc_sums)"
   git -C "$CONFIG" pull --ff-only -q >/dev/null 2>&1 ||
     { log "update: pulling $CONFIG failed (local changes?)"; failing "~update"; return 0; }
   after="$(git -C "$CONFIG" rev-parse HEAD)"
   [ "$before" != "$after" ] && log "update: $CONFIG at ${after:0:7}"
-  working "~update"
   # Checked every time, so a move skipped for local changes happens once they're gone.
   if [ "$CONFIG" != "$BOX" ]; then
     pin="$(git -C "$CONFIG" rev-parse "HEAD:$(realpath --relative-to="$CONFIG" "$BOX")" 2>/dev/null)"
     if [ -n "$pin" ] && [ "$pin" != "$(git -C "$BOX" rev-parse HEAD 2>/dev/null)" ]; then
       # A session editing the submodule in place would lose its work: then it waits.
       if [ -n "$(git -C "$BOX" status --porcelain 2>/dev/null)" ]; then
-        log "update: $BOX has local changes; not moved to ${pin:0:7}"; failing "~update"
+        log "update: $BOX has local changes; not moved to ${pin:0:7}"; ok=0
       elif git -C "$CONFIG" submodule update --init -q >/dev/null 2>&1; then
-        log "update: $BOX at ${pin:0:7}"; moved=1
+        log "update: $BOX at ${pin:0:7}"
       else
-        log "update: moving $BOX to ${pin:0:7} failed"; failing "~update"
+        log "update: moving $BOX to ${pin:0:7} failed"; ok=0
       fi
     fi
   fi
-  [ "$before" = "$after" ] && [ "$moved" = 0 ] && return 0
+  # Each does nothing when nothing changed.
   apply_settings
   apply_instructions
-  if [ "$sum" != "$(rc_sums)" ]; then
-    log "update: rc.sh changed, supervisor restarting"
-    exec bash "$BOX/rc.sh" supervise
+  # Compared with the rc.sh this supervisor runs, not the one before the pull: the submodule can also
+  # have been moved here, by a session. Uncommitted changes to it are never run.
+  if [ "$ok" = 1 ] && [ "$(rc_sums)" != "$RUNNING_SUMS" ]; then
+    if [ -n "$(git -C "$BOX" status --porcelain -- rc.sh; [ "$CONFIG" = "$BOX" ] || git -C "$CONFIG" status --porcelain -- rc.sh)" ]; then
+      log "update: rc.sh has local changes; the supervisor keeps running the one it has"; ok=0
+    elif ! { bash -n "$BOX/rc.sh" && { [ ! -f "$CONFIG/rc.sh" ] || bash -n "$CONFIG/rc.sh"; }; } 2>/dev/null; then
+      log "update: the new rc.sh has a syntax error; the supervisor keeps running the one it has"; ok=0
+    else
+      working "~update"
+      log "update: rc.sh changed, supervisor restarting"
+      exec bash "$BOX/rc.sh" supervise
+    fi
   fi
+  if [ "$ok" = 1 ]; then working "~update"; else failing "~update"; fi
 }
 
 # Alerts, when state/alert-url has a URL: a Remote Control or service that keeps exiting within
@@ -369,10 +426,13 @@ update() {
 FAILING="$STATE/failing"
 failing() { mkdir -p "$FAILING" && date +%s >> "$FAILING/$1"; }
 working() { rm -f "$FAILING/$1"; }
+# A window that's gone for good: nothing more to say about it.
+forget() { rm -f "$FAILING/$1" "$FAILING/$1.alerted" "$FAILING/$1.tried"; }
 
 alert_what() {
   case "$1" in
     "~update") echo "the hourly update of $CONFIG" ;;
+    "~install") echo "installing tmux, Claude Code and gh" ;;
     *~serve) echo "${1%~serve}'s service" ;;
     *) echo "$1's Remote Control" ;;
   esac
@@ -414,12 +474,15 @@ check_alerts() {
     # A send that failed is tried again every 5 minutes.
     [ -e "$f.tried" ] && [ $((now - $(stat -c %Y "$f.tried"))) -lt 300 ] && continue
     touch "$f.tried"
-    if [ "$name" = "~update" ]; then last="$(grep -F ' update: ' "$STATE/rc.log" | tail -n 1)"
-    else last="$(grep -F " $name: " "$STATE/rc.log" | tail -n 1)"; fi
+    case "$name" in
+      "~update") last="$(grep -F ' update: ' "$STATE/rc.log" | tail -n 1)" ;;
+      "~install") last="$(grep -E ' installing .* failed' "$STATE/rc.log" | tail -n 1)" ;;
+      *) last="$(grep -F " $name: " "$STATE/rc.log" | tail -n 1)" ;;
+    esac
     if alert_send "$host: $(alert_what "$name") keeps failing" \
       "$(alert_what "$name") has failed $(wc -l < "$f") times since $(date -d "@$since" '+%F %H:%M').
 Last: ${last#* * }
-More: $([ "$name" = "~update" ] && echo "$STATE/rc.log" || echo "rc.sh logs ${name%~serve}")"; then
+More: $([[ "$name" == "~"* ]] && echo "$STATE/rc.log" || echo "rc.sh logs ${name%~serve}")"; then
       mv "$f.tried" "$f.alerted"; log "alert: $name keeps failing, sent"
     fi
   done
@@ -495,7 +558,7 @@ listed() { [ "$1" = "$CONFIG" ] || grep -qxF "$1" "$LIST"; }
 supervise_folder() {
   local dir="$1"
   unique "$dir"
-  [ "$dir" = "$CONFIG" ] || grep -qxF "$dir" "$LIST" || echo "$dir" >> "$LIST"
+  ( flock 9; listed "$dir" || echo "$dir" >> "$LIST" ) 9>"$STATE/start.lock"
   running "$dir" || start "$dir"
   echo "$dir: Remote Control running"
   if serves "$dir"; then service_running "$dir" || start_service "$dir"; echo "$dir: service running"; fi
@@ -505,7 +568,8 @@ case "${1:-}" in
   supervise)
     trap 'log "supervisor stopped"; exit 0' TERM INT
     log "supervisor started"
-    install_missing
+    RUNNING_SUMS="$(rc_sums)"
+    keep_installing
     logged_in || log "Claude Code isn't logged in; run rc.sh login in a terminal"
     apply_settings
     apply_instructions
@@ -514,12 +578,15 @@ case "${1:-}" in
       if [ "$UPDATE_EVERY" -gt 0 ] && [ $((SECONDS - last_update)) -ge "$UPDATE_EVERY" ]; then
         last_update=$SECONDS; update
       fi
-      ensure; check_alerts; trim_log
+      keep_installing; ensure; check_alerts; trim_log
       sleep "$CHECK_EVERY" & wait $!
     done
     ;;
   install)
     install_missing
+    ;;
+  install-extras)
+    install_extras
     ;;
   login)
     login
@@ -534,7 +601,7 @@ case "${1:-}" in
     name="${2:?usage: rc.sh restart <folder> [remote-control]}"
     dir="$WORK/$(basename "$name")"
     [ "$(basename "$name")" = "$(window "$CONFIG")" ] && dir="$CONFIG"
-    folders | grep -qx "$dir" || die "$dir isn't on the list"
+    folders | grep -qxF "$dir" || die "$dir isn't on the list"
     case "${3:-}" in
       "")
         serves "$dir" || die "$dir has no executable .buildbox/serve.sh"
@@ -542,11 +609,8 @@ case "${1:-}" in
         start_service "$dir" && echo "$dir: service restarted"
         ;;
       remote-control)
-        # A session runs in its folder's window: restarting that would cut the session asking.
-        if [ -n "${TMUX_PANE:-}" ] &&
-          [ "$(tmux display-message -p -t "$TMUX_PANE" '#{session_name} #{window_name}' 2>/dev/null)" = "$TMUX_SESSION $(window "$dir")" ]; then
+        own_window "$(window "$dir")" &&
           die "$dir is this session's own Remote Control; restart it from another folder's session or a terminal"
-        fi
         stop "$dir"
         start "$dir" && echo "$dir: Remote Control restarted (its sessions dropped; open them again in the app)"
         ;;
@@ -584,10 +648,12 @@ case "${1:-}" in
     name="${2:?usage: rc.sh remove <folder>}"
     dir="$WORK/$(basename "$name")"
     [ "$dir" = "$CONFIG" ] && die "the base folder always keeps its Remote Control"
-    grep -qx "$dir" "$LIST" || die "$dir isn't on the list"
-    grep -vx "$dir" "$LIST" > "$LIST.tmp"; mv "$LIST.tmp" "$LIST"
+    grep -qxF "$dir" "$LIST" || die "$dir isn't on the list"
+    own_window "$(window "$dir")" &&
+      die "$dir is this session's own Remote Control; remove it from another folder's session or a terminal"
+    ( flock 9; grep -vxF "$dir" "$LIST" > "$LIST.tmp"; mv "$LIST.tmp" "$LIST" ) 9>"$STATE/start.lock"
     stop "$dir"; stop_service "$dir"
-    rm -f "$FAILING/$(window "$dir")"* "$FAILING/$(serve_window "$dir")"*
+    forget "$(window "$dir")"; forget "$(serve_window "$dir")"
     echo "$dir: off the list (the folder is still there)"
     ;;
   logs)
