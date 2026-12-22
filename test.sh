@@ -85,7 +85,7 @@ git config --global init.defaultBranch main; git config --global protocol.file.a
 
 # The box: /work is $T/work, the base folder a plain folder in it (no updates unless a test asks).
 export WORK="$T/work" BOX_HOME="$T/work/home" CLAUDE_BIN="$T/bin/claude" TMUX_SESSION=test \
-  CHECK_EVERY=1 UPDATE_EVERY=0 ROLLOUT_EVERY=1 BOX_CONFIG="$T/work/base"
+  CHECK_EVERY=1 UPDATE_EVERY=0 ROLLOUT_EVERY=1 TASK_LINGER=3600 BOX_CONFIG="$T/work/base"
 mkdir -p "$BOX_CONFIG"
 STATE_DIR="$BOX_CONFIG/state"
 RC="$BOX/rc.sh"
@@ -465,7 +465,18 @@ test_names() {
   check "a session that's closed is left alone" sends 4
   rc task start "$id" >/dev/null 2>&1
   eventually "reopened, it gets the name that fits" sent "/rename #$id: names: Pears"
-  rc task cancel "$id" >/dev/null 2>&1; rm -f "$T"/box-state "$T"/box-pid
+
+  # Done, it closes soon after its last message, but not in the middle of something.
+  stop_supervisor; TASK_LINGER=2 start_supervisor
+  echo busy > "$T/box-state"; rc task "done" "$id" >/dev/null 2>&1; sleep 5
+  check "done but still at work, it stays open" test "$(window_count "task~$id")" = 1
+  echo waiting > "$T/box-state"; sleep 3
+  check "and with a question open" test "$(window_count "task~$id")" = 1
+  echo idle > "$T/box-state"
+  eventually "idle, it's closed" grep -qx yes "$dir/$id/tidied"
+  check "and it is" test "$(window_count "task~$id")" = 0
+  check "called DONE first" grep -q '^DONE' "$dir/$id/named"
+  rm -f "$T"/box-state "$T"/box-pid
   stop_supervisor; start_supervisor
 }
 
