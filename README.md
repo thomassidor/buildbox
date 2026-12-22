@@ -103,7 +103,7 @@ One queue for every project on the box. You use it by talking to a session in an
 
 - *"Put on the list for web-app: the sign-up page is slow on a phone."* The session writes a task that someone can do without having been there, and adds it.
 - *"What's on the list?"* You get what needs you first, then what runs, then what can start.
-- *"Start the first two."* Each becomes a Claude Code session of its own, called `web-app #12: …` in the app, where you can follow it, answer it or stop it.
+- *"Start the first two."* Each becomes a Claude Code session of its own, called `#12: web-app: …` in the app, where you can follow it, answer it or stop it. When it's done, its name there becomes `DONE - #12: web-app: …`.
 - *"I need a tool that…"* The session works out whether that is a program for the box, a change to an app you have, or something new, and queues the work.
 
 How it works:
@@ -112,6 +112,7 @@ How it works:
 - **Its own copy.** A task gets a worktree in `/work/.tasks/<project>-<id>`, on a new branch from the newest commit of the branch the project's folder is on (or `--base <branch>`). It's set up like a cloned repo.
 - **It ends with a pull request.** The session tests its work, opens a pull request and marks the task `review`, or `stuck` when it needs an answer. It doesn't merge or deploy.
 - **You hear how it ends.** The session that started a task waits for it in the background, and tells you when it's in review, done, stuck or stopped, with its note and what to do next. (It runs `rc.sh task wait`, which ends when one of the tasks does, or after almost 2 hours, the most Claude Code gives a background command there; the session then starts it again.) If that session is gone, ask any other one how things stand.
+- **Its name says when it's done.** The supervisor renames an open session in the app by typing `/rename` in its window, also when another session marked the task done, and back when it goes on. It waits until the session is idle with nothing in its input box, so the name can come a little after the status. A session that's closed keeps the name it had.
 - **Order.** `--after <id>` holds a task back until another is done. At most 3 run at once (`TASKS_MAX`), rollouts included.
 - **Model and effort.** Name them when you add a task (*"… with Opus, effort high"*) and its session runs with them, also when it's started again: `--model <model>` (an alias such as `opus`, or a full name such as `claude-opus-5-6`) and `--effort <level>` (`low`, `medium`, `high`, `xhigh` or `max`). Without them a task gets Claude Code's defaults. `rc.sh task edit` changes them; for a session that's running, that counts from its next start.
 - **After a restart** of the container, a task that was running shows as `stopped`. Starting it again goes on with the same conversation.

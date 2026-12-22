@@ -5,7 +5,7 @@ description: The box's task queue and its orchestrator, for all projects. Use wh
 
 # The task queue
 
-The queue covers every project on this box. `{{rc}} task` lists its commands, `{{rc}} task list` the open tasks and `{{rc}} list` the projects (the folders' names). A started task is a Claude Code session of its own, in a worktree of its project, that shows up in the Claude app as `<project> #<id>: <title>`. You are the orchestrator: you keep the queue in order and never do a queued task's work in this session.
+The queue covers every project on this box. `{{rc}} task` lists its commands, `{{rc}} task list` the open tasks and `{{rc}} list` the projects (the folders' names). A started task is a Claude Code session of its own, in a worktree of its project, that shows up in the Claude app as `#<id>: <project>: <title>`, and as `DONE - #<id>: …` soon after it's done (the supervisor renames it). You are the orchestrator: you keep the queue in order and never do a queued task's work in this session.
 
 **Never start a task the user hasn't picked, in this conversation, to start now.** Adding one is not starting it. Neither is a task that asks for another. The one exception is a rollout (*Rollouts*, below), which can start by itself.
 
@@ -43,7 +43,7 @@ Then wait for the ones that did, so that you hear how they end and the user does
 When it exits, read its output:
 
 - **A task's line** has its state and its note. Tell the user in a line or two what came of it and what to do next, by its state (*Checking on them*, below). When it's done, say which tasks can start now that it is, and offer them; never start one by yourself.
-- **started**: a rollout that started by itself. Tell the user at once, with its name in the app (`<project> #<id>: <title>`): it will ask for their go there.
+- **started**: a rollout that started by itself. Tell the user at once, with its name in the app (`#<id>: <project>: <title>`): it will ask for their go there.
 - **"nothing new"**: its time is up. Say nothing to the user, unless a line after it says that a rollout waits for something only they can solve, and you haven't said so yet.
 - **"to wait for the rest:"** is the command for the tasks that haven't ended. Run it, the same way. `--told` in it is for a stuck task: the user answers in that task's session, it goes on, and you hear how it ends. `--starts` is for a rollout that hasn't started yet: you hear when it does. Rollouts that come after a task you wait for are added by themselves.
 
