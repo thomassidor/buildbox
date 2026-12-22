@@ -266,6 +266,9 @@ test_folders() {
 # The window of task $1.
 task_window_id() { tmux list-windows -t "=test" -F '#{window_name} #{window_id}' | awk -v w="task~$1" '$1 == w { print $2 }'; }
 
+# What the stand-in claude got after option $1.
+arg_after() { grep -xA1 -- "$1" "$T/task-args" | tail -n 1; }
+
 test_task() {
   make_repo proj ".buildbox/setup.sh=touch set-up"
   rc clone "$T/src/proj" >/dev/null 2>&1
@@ -280,6 +283,9 @@ test_task() {
   check "their lines are kept" bash -c "bash '$RC' task show 2 | grep -qx two"
   check "a project that isn't there is refused" bash -c "! bash '$RC' task add nothing x"
   check "a task to come after that isn't there is refused" bash -c "! bash '$RC' task add proj x --after 99"
+  check "an effort that doesn't exist is refused" bash -c "! bash '$RC' task add proj x --effort huge"
+  check "and so is a model with a space in its name" bash -c "! bash '$RC' task add proj x --model 'Opus 5'"
+  check "neither is in the queue" test ! -e "$dir/3"
   check "adding starts nothing" test ! -e "$tree"
   check "one that waits for another doesn't start" bash -c "! bash '$RC' task start 2"
   rc task add proj Third >/dev/null; rc task next 3 >/dev/null
@@ -288,6 +294,7 @@ test_task() {
   eventually "its session gets the task" grep -qxF '# Task #1: Fix the "odd" bug & more' "$T/task-args"
   check "and its details as they were written" grep -qxF "$details" "$T/task-args"
   check "and what this box's sessions are told" grep -qF "$RC task done 1" "$T/task-args"
+  check "without a model or an effort, Claude Code's own" bash -c "! grep -qxE -- '--(model|effort)' '$T/task-args'"
   check "in a worktree of its own" grep -qxF "$tree" "$T/task-args"
   check "on its own branch" test "$(git -C "$tree" branch --show-current)" = task-1-fix-the-odd-bug-more
   check "that was set up" test -e "$tree/set-up"
@@ -318,6 +325,29 @@ test_task() {
   check "and it is" test "$(window_count 'task~1')" = 0
   check "its clean copy is gone" test ! -e "$tree"
   check "its branch isn't" git -C "$WORK/proj" rev-parse --verify task-1-fix-the-odd-bug-more
+
+  # Task 4: a model and an effort of its own, at its first start, started again and begun again.
+  rm -f "$T/no-session"
+  check "add, with a model and an effort" rc task add proj Fourth "its details" --model opus --effort high
+  check "show has the model" bash -c "bash '$RC' task show 4 | grep -qx 'model: opus'"
+  check "and the effort" bash -c "bash '$RC' task show 4 | grep -qx 'effort: high'"
+  : > "$T/task-args"; rc task start 4 >/dev/null 2>&1
+  eventually "its session starts" grep -qx -- --session-id "$T/task-args"
+  check "with that model" test "$(arg_after --model)" = opus
+  check "and that effort" test "$(arg_after --effort)" = high
+  check "edit refuses an effort that doesn't exist" bash -c "! bash '$RC' task edit 4 Fourth --effort huge"
+  check "edit changes the effort" rc task edit 4 Fourth --effort max
+  check "and leaves the model" bash -c "bash '$RC' task show 4 | grep -qx 'model: opus'"
+  check "and the details" bash -c "bash '$RC' task show 4 | grep -qx 'its details'"
+  tmux kill-window -t "$(task_window_id 4)"; sleep 1
+  : > "$T/task-args"; rc task start 4 >/dev/null 2>&1
+  eventually "started again, it goes on" grep -qx -- --resume "$T/task-args"
+  check "with its model" test "$(arg_after --model)" = opus
+  check "and the new effort" test "$(arg_after --effort)" = max
+  tmux kill-window -t "$(task_window_id 4)"; sleep 1
+  : > "$T/task-args"; touch "$T/no-session"; rc task start 4 >/dev/null 2>&1
+  eventually "begun again" grep -qx -- --session-id "$T/task-args"
+  check "it has them too" test "$(sed -n '/^--session-id$/,$p' "$T/task-args" | grep -xcE -- '--model|opus|--effort|max')" = 4
 }
 
 # A box whose Claude Code can't be installed at first (no network yet).

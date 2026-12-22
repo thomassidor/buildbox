@@ -20,7 +20,8 @@ The queue covers every project on this box. `{{rc}} task` lists its commands, `{
    TASK
    ```
 4. Work that spans projects becomes one task per project, with `--after <id>` where one needs another's result merged first (a library's release before the apps that use it). Two tasks that change the same files go after each other too.
-5. Say what you added, in a line each, and offer to start it.
+5. When the user names a model or an effort for a task ("Opus 5.6 high"), pass it on: `--model <model>` (an alias for the latest, such as `opus`, or a full name for a version, such as `claude-opus-5-6`) and `--effort low|medium|high|xhigh|max`. When they don't, leave both out and don't ask: the task gets Claude Code's defaults. For a task that's in the queue already: `{{rc}} task edit <id> "<its title>" --model <model> --effort <level>` (the title has to be there; the details stay).
+6. Say what you added, in a line each, and offer to start it.
 
 ## Starting
 
