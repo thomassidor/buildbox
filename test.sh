@@ -382,10 +382,13 @@ test_task() {
   check "its session is closed" test "$(window_count 'task~2')" = 0
   # Its conversation, as Claude Code keeps it: written just now, someone is still talking to it.
   local talk="$BOX_HOME/.claude/projects/-proj-1"; mkdir -p "$talk"; talk="$talk/$(cat "$dir/1/session").jsonl"
-  touch "$talk"; touch -d '2 hours ago' "$dir/1/status"; sleep 3
+  said() { printf '{"type":"%s"%s,"timestamp":"%s"}\n' "$2" "$3" "$(date -u -d "$1" +%Y-%m-%dT%H:%M:%S.000Z)"; }
+  said now assistant '' > "$talk"; touch -d '2 hours ago' "$dir/1/status"; sleep 3
   check "a finished task's session that was just used stays open" test "$(window_count 'task~1')" = 1
   check "with its copy" test -e "$tree"
-  touch -d '2 hours ago' "$talk"
+  # What Claude Code adds to an idle session's file by itself doesn't count.
+  { said '2 hours ago' user ''; said now user ',"isCompactSummary":true'; said now user ',"isMeta":true'
+    said now system ''; echo '{"type":"bridge-session"}'; } > "$talk"
   eventually "one that wasn't is closed" grep -qx yes "$dir/1/tidied"
   check "and it is" test "$(window_count 'task~1')" = 0
   check "starting it then says where it is" bash -c "bash '$RC' task start 1 2>&1 | grep -q 'archived'"
