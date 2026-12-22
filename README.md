@@ -116,7 +116,7 @@ How it works:
 - **Order.** `--after <id>` holds a task back until another is done. At most 3 run at once (`TASKS_MAX`), rollouts included.
 - **Model and effort.** Name them when you add a task (*"… with Opus, effort high"*) and its session runs with them, also when it's started again: `--model <model>` (an alias such as `opus`, or a full name such as `claude-opus-5-6`) and `--effort <level>` (`low`, `medium`, `high`, `xhigh` or `max`). Without them a task gets Claude Code's defaults. `rc.sh task edit` changes them; for a session that's running, that counts from its next start.
 - **After a restart** of the container, a task that was running shows as `stopped`. Starting it again goes on with the same conversation.
-- **Tidying up.** An hour after a done task's session was last used, it closes (a cancelled one's closes at once). Claude Code then archives it, so it leaves the app's list, and you can still read it among the archived sessions. The task's worktree goes too, unless it has work that isn't committed or pushed. Its branch stays. A task in review stays open until it's done or cancelled, which takes some 250 MB of memory each. A session that is killed outright, for example when the container stops, isn't archived: it stays in the list as offline. Starting a stopped task again uses the same session, also when it was archived. A done one can go on while its session is still open; after that, and for a cancelled one, add a new task.
+- **Tidying up.** A minute after the last message in a done task's session, it closes (a cancelled one's closes at once). One that is still at work or has a question open gets up to an hour. Claude Code then archives it, so it leaves the app's list, and you can still read it among the archived sessions. The task's worktree goes too, unless it has work that isn't committed or pushed. Its branch stays. A task in review stays open until it's done or cancelled, which takes some 250 MB of memory each. A session that is killed outright, for example when the container stops, isn't archived: it stays in the list as offline. Starting a stopped task again uses the same session, also when it was archived. A done one can go on while its session is still open; after that, and for a cancelled one, add a new task.
 
 The queue is in `state/tasks/`, a folder per task. What sessions know about it is in `skills/tasks/SKILL.md`, and what a task's session is told is in `claude-task.md` (a rollout's: `claude-rollout.md`).
 
@@ -245,7 +245,8 @@ Switching a new box over: a private repo can't be cloned before `rc.sh login`. S
 | `ALERT_AFTER` | `900` | seconds something keeps failing before an alert goes out |
 | `TASKS_MAX` | `3` | tasks that may run at the same time |
 | `ROLLOUT_EVERY` | `60` | seconds between tries to start a rollout that can't start yet |
-| `TASK_LINGER` | `3600` | seconds a done task's session stays open after it was last used |
+| `TASK_LINGER` | `60` | seconds a done task's session stays open after its last message |
+| `TASK_BUSY` | `3600` | the same for one that is still at work or has a question open |
 | `TASK_WAIT` | `7000` | seconds `rc.sh task wait` waits before it ends by itself |
 | `INSTALL_EVERY` | `300` | seconds between tries to install tmux, Claude Code and `gh` |
 | `EXTRAS_TIMEOUT` | `1800` | seconds the other installs may take together |

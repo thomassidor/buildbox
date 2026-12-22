@@ -59,7 +59,7 @@ When asked how things stand, or before you offer what to start next:
 - **stuck**: its note says what it needs. The user answers in that task's own session in the app; say its name.
 - **stopped**: its session ended before it said how, for example because the container restarted. Offer to start it again: it goes on where it was.
 - **queued, with (rollout: …)**: why a rollout hasn't started.
-- **done**, **cancelled**: a done task's session closes an hour after it was last used, a cancelled one's at once. It's then among the archived sessions in the app, where the user can read it but not go on with it: more work is a new task. One in review stays open until it's marked done or cancelled, so mark it once its pull request is merged.
+- **done**, **cancelled**: a done task's session closes a minute after its last message, a cancelled one's at once. It's then among the archived sessions in the app, where the user can read it but not go on with it: more work is a new task. One in review stays open until it's marked done or cancelled, so mark it once its pull request is merged.
 - `{{rc}} task show <id>` has the rest, and `{{rc}} logs task~<id>` the end of its screen.
 
 Start your answer with what needs the user (stuck, then review), then what is running, then what can start next.

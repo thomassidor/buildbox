@@ -59,7 +59,8 @@ ALERT_AFTER="${ALERT_AFTER:-900}"      # seconds something keeps failing before 
 INSTALL_EVERY="${INSTALL_EVERY:-300}"  # seconds between tries to install tmux, Claude Code and gh
 TASKS_MAX="${TASKS_MAX:-3}"            # tasks whose sessions may run at the same time
 ROLLOUT_EVERY="${ROLLOUT_EVERY:-60}"   # seconds between tries to start a rollout that couldn't start
-TASK_LINGER="${TASK_LINGER:-3600}"     # seconds a finished task's session stays open after it was last used
+TASK_LINGER="${TASK_LINGER:-60}"       # seconds a finished task's session stays open after its last message
+TASK_BUSY="${TASK_BUSY:-3600}"         # the same for one that is still at work, or has a question open
 TASK_WAIT="${TASK_WAIT:-7000}"         # seconds `task wait` waits: just under the 2 hours that Claude Code
                                        # gives a background command in a Remote Control session, at most
 EXTRAS_TIMEOUT="${EXTRAS_TIMEOUT:-1800}" # seconds the other installs may take together
@@ -612,7 +613,7 @@ rc.sh task review <id> [note] its work waits for a review (a pull request)
 rc.sh task stuck <id> [note]  it needs an answer
 rc.sh task done <id> [note]   it's finished: its session, "#<id>: <project>: <title>" in the Claude app,
                               gets "DONE - " before its name there, if it's open, once it's idle, and
-                              is closed and archived there an hour after it was last used (TASK_LINGER)
+                              is closed and archived there a minute after its last message (TASK_LINGER)
 rc.sh task cancel <id>        stops it, and its session is archived in the app; a copy with work that
                               isn't committed is kept
 rc.sh task wait <id>... [--told <id>[,<id>]] [--starts <id>[,<id>]]
@@ -1103,8 +1104,7 @@ input_box() {
 
 # When a task was last active: when its status was written, or the last message in its session's
 # conversation, if that was later. Not the conversation file's own time: Claude Code keeps adding to an
-# idle session's file, and after most of an hour sums it up by itself (isCompactSummary). Nor whether the
-# session is idle: Claude Code calls one with a forgotten background command busy.
+# idle session's file, and after most of an hour sums it up by itself (isCompactSummary).
 task_active() {
   local file at latest
   latest="$(stat -c %Y "$TASKS/$1/status")"
@@ -1118,20 +1118,26 @@ task_active() {
   echo "$latest"
 }
 
-# The supervisor's: a finished task's session is closed once nobody has used it for TASK_LINGER seconds
-# (time to ask it something), and its worktree taken away. Closing the window archives the session in the
+# The supervisor's: a finished task's session is closed TASK_LINGER seconds after its last message, and its
+# worktree taken away. One that isn't idle (a long command, a question) gets TASK_BUSY seconds, not forever:
+# Claude Code also calls one with a forgotten background command busy. Closing the window archives the session in the
 # Claude app: Claude Code does that itself when it ends, unless it's killed outright (SIGKILL), and takes
 # it back out when the conversation is resumed. So only a task that's done or cancelled is closed here.
 tidy_tasks() {
-  local dir id status now
+  local dir id status now quiet window
   now="$(date +%s)"
   for dir in "$TASKS"/*/; do
     [ -f "${dir}status" ] || continue
     status="$(<"${dir}status")"
     case "$status" in done|cancelled) ;; *) continue ;; esac
     id="$(basename "$dir")"
-    [ "$(task_get "$id" tidied)" != yes ] && [ $((now - $(stat -c %Y "${dir}status"))) -ge "$TASK_LINGER" ] &&
-      [ $((now - $(task_active "$id"))) -ge "$TASK_LINGER" ] || continue
+    [ "$(task_get "$id" tidied)" != yes ] && [ $((now - $(stat -c %Y "${dir}status"))) -ge "$TASK_LINGER" ] || continue
+    quiet=$((now - $(task_active "$id")))
+    [ "$quiet" -ge "$TASK_LINGER" ] || continue
+    window="$(window_id "$(task_window "$id")")"
+    if [ -n "$window" ] && [ "$quiet" -lt "$TASK_BUSY" ]; then
+      session_idle "$window" "$(timeout 20 "$CLAUDE_BIN" agents --json 2>/dev/null </dev/null)" || continue
+    fi
     stop_window "$(task_window "$id")"
     task_drop_tree "$id" ||
       log "$(task_window "$id"): $(task_tree_dir "$id") kept: it has work that isn't committed or pushed"
