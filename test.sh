@@ -311,8 +311,38 @@ test_task() {
   : > "$T/task-args"; touch "$T/no-session"; rc task start 1 >/dev/null 2>&1
   eventually "without a conversation to go on with, it begins again" grep -qx -- --session-id "$T/task-args"
 
+  # Waiting, as the session that started them does in the background.
+  eventually "it runs" bash -c "bash '$RC' task list | grep -q '^#1 *running'"
+  check "wait needs a task" bash -c "! bash '$RC' task wait"
+  check "that is there" bash -c "! bash '$RC' task wait 1 99"
+  cp -a "$dir" "$T/queue-before"
+  check "wait ends by itself when its time is up" bash -c "TASK_WAIT=1 timeout 10 bash '$RC' task wait 1 | grep -q '^nothing new'"
+  check "and says how to go on waiting" bash -c "TASK_WAIT=0 bash '$RC' task wait '#1' 1 | grep -q 'rc.sh task wait 1\$'"
+  waiting() { rc task wait "$@" > "$T/waited" 2>&1 & waiter=$!; }
+  local waiter; waiting 1; sleep 2
+  check "it waits while the task runs" kill -0 "$waiter"
+  check "and changes nothing in the queue" diff -r "$T/queue-before" "$dir"
+  rc task stuck 1 "which colour?" >/dev/null 2>&1
+  eventually "it ends when the task needs an answer" bash -c "! kill -0 $waiter"
+  check "with its state, title and note" grep -q '^#1 *stuck .*Fix the "odd" bug & more | which colour?$' "$T/waited"
+  check "and how to wait for what comes next" grep -q 'rc.sh task wait --told 1$' "$T/waited"
+  check "one that has ended already is reported at once" bash -c "TASK_WAIT=60 timeout 5 bash '$RC' task wait 1 | grep -q '^#1 *stuck'"
+  waiting --told 1; sleep 2
+  check "but not one the user was told is stuck" kill -0 "$waiter"
+  rc task start 1 >/dev/null 2>&1; sleep 2
+  check "nor when it goes on" kill -0 "$waiter"
+  tmux kill-window -t "$(task_window_id 1)"
+  eventually "a session that's gone ends the wait" bash -c "! kill -0 $waiter"
+  check "as stopped, with nothing left to wait for" bash -c "grep -q '^#1 *stopped' '$T/waited' && ! grep -q 'to wait for' '$T/waited'"
+  rc task start 1 >/dev/null 2>&1; rc task start 3 >/dev/null 2>&1
+  waiting 1 3
+
   git -C "$tree" clean -qfd
   check "done" rc task "done" 1 "a note"
+  eventually "of two tasks, the first to end ends the wait" bash -c "! kill -0 $waiter"
+  check "and only that one is reported" bash -c "grep -q '^#1 *done .*a note' '$T/waited' && ! grep -q '^#3' '$T/waited'"
+  check "with the other to wait for" grep -q 'rc.sh task wait 3$' "$T/waited"
+  tmux kill-window -t "$(task_window_id 3)"
   check "it's off the list" bash -c "! bash '$RC' task list | grep -q '^#1 '"
   check "but in the whole one" bash -c "bash '$RC' task list all | grep -q '^#1 *done .*a note'"
   check "the one after it starts" rc task start 2
