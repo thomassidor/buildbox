@@ -639,7 +639,7 @@ task_ids() {
 # The tasks it comes after that aren't done yet, as " #3 #4".
 task_waits_for() {
   local dep
-  for dep in $(task_get "$1" after); do [ "$(task_get "$dep" status)" = done ] || printf ' #%s' "$dep"; done
+  for dep in $(task_get "$1" after); do [ "$(task_get "$dep" status)" = "done" ] || printf ' #%s' "$dep"; done
 }
 
 # Splits what add and edit get into opt_after, opt_base and rest (the caller's locals).
@@ -793,6 +793,7 @@ task_drop_tree() {
   [ -d "$dir" ] || return 0
   src="$(project_dir "$(task_get "$1" project)")" || return 1
   git -C "$src" worktree remove "$dir" 2>/dev/null && return 0
+  # shellcheck disable=SC2016  # each submodule's own shell expands it
   [ -f "$dir/.gitmodules" ] && [ -z "$(git -C "$dir" status --porcelain 2>&1)" ] &&
     git -C "$dir" submodule --quiet foreach --recursive \
       'test -z "$(git status --porcelain)" && test -z "$(git log --oneline HEAD --branches --not --remotes)"' >/dev/null 2>&1 &&

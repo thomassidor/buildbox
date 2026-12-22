@@ -305,7 +305,7 @@ test_task() {
   eventually "without a conversation to go on with, it begins again" grep -qx -- --session-id "$T/task-args"
 
   git -C "$tree" clean -qfd
-  check "done" rc task done 1 "a note"
+  check "done" rc task "done" 1 "a note"
   check "it's off the list" bash -c "! bash '$RC' task list | grep -q '^#1 '"
   check "but in the whole one" bash -c "bash '$RC' task list all | grep -q '^#1 *done .*a note'"
   check "the one after it starts" rc task start 2
