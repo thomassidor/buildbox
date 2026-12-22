@@ -610,7 +610,8 @@ rc.sh task next <id>          to the front of the queue
 rc.sh task start <id>...      starts it as a Claude Code session of its own (or goes on with it)
 rc.sh task review <id> [note] its work waits for a review (a pull request)
 rc.sh task stuck <id> [note]  it needs an answer
-rc.sh task done <id> [note]   it's finished
+rc.sh task done <id> [note]   it's finished: its session, "#<id>: <project>: <title>" in the Claude app,
+                              gets "DONE - " before its name there, if it's open, once it's idle
 rc.sh task cancel <id>        stops it; a copy with work that isn't committed is kept
 rc.sh task wait <id>... [--told <id>[,<id>]] [--starts <id>[,<id>]]
                               waits until one of them no longer runs (review, stuck, done, cancelled, or
@@ -632,7 +633,14 @@ task_window() { echo "task~$1"; }
 task_tree_dir() { echo "$TASK_TREES/$(task_get "$1" project)-$1"; }
 task_dir() { if is_rollout "$1"; then project_dir "$(task_get "$1" project)"; else task_tree_dir "$1"; fi; }
 is_rollout() { [ "$(task_get "$1" kind)" = rollout ]; }
-task_session_name() { echo "$(task_get "$1" project) #$1: $(task_get "$1" title)"; }
+# Its session's name in the Claude app: "#12: web-app: <title>", with "DONE - " before it once it's done.
+# The number is first, as a phone cuts the end off. Claude Code keeps 200 characters.
+task_session_name() {
+  local LC_ALL=C.UTF-8 name mark=""
+  [ "$(task_get "$1" status)" != "done" ] || mark="DONE - "
+  name="$mark#$1: $(task_get "$1" project): $(task_get "$1" title)"
+  printf '%s\n' "${name:0:200}"
+}
 
 # Its status, or `stopped`: it was running, and its session is gone (a restarted container, /exit).
 task_state() {
@@ -978,6 +986,7 @@ task_run() {
   [ -z "$effort" ] || options+=(--effort "$effort")
   if [ -e "$TASKS/$id/began" ]; then
     began=$SECONDS
+    # It comes back in the app under the name it had, whatever name it gets here: see rename_tasks.
     "$CLAUDE_BIN" --resume "$(task_get "$id" session)" --remote-control "$(task_session_name "$id")" "${options[@]}" \
       "Task #$id was started again. Go on where you left off; '$rcsh task show $id' has the task as it is now.$again"
     # Gone at once: there was no such conversation (it ended before its first turn), so a new one.
@@ -997,6 +1006,7 @@ Project: $(task_get "$id" project). Folder: $dir. $place
 ${extra:+$extra
 }
 $(task_get "$id" details)"
+  task_set "$id" named "$(task_session_name "$id")"
   "$CLAUDE_BIN" --session-id "$(task_get "$id" session)" --remote-control "$(task_session_name "$id")" \
     "${options[@]}" "$prompt"
   log "$(task_window "$id"): its session ended"
@@ -1014,6 +1024,77 @@ task_drop_tree() {
     git -C "$dir" submodule --quiet foreach --recursive \
       'test -z "$(git status --porcelain)" && test -z "$(git log --oneline HEAD --branches --not --remotes)"' >/dev/null 2>&1 &&
     git -C "$src" worktree remove --force "$dir" 2>/dev/null
+}
+
+# The supervisor's: an open session whose task's name has changed since (it's done, it goes on after that,
+# it has another title) gets the new one with /rename, the one way to change it in the Claude app too:
+# --name and --remote-control don't, for a conversation that goes on. `named` is the name it has there.
+rename_tasks() {
+  local window id name sessions=""
+  while read -r window; do
+    id="${window#task~}"; name="$(task_session_name "$id")"
+    [ -f "$TASKS/$id/status" ] && [ "$(task_get "$id" named)" != "$name" ] || continue
+    [ -n "$sessions" ] || sessions="$(timeout 20 "$CLAUDE_BIN" agents --json 2>/dev/null </dev/null)"
+    [ -n "$sessions" ] || return 0
+    task_rename "$id" "$name" "$sessions" || continue
+    task_set "$id" named "$name"
+    log "$window: its session is now called '$name'"
+  done < <(tmux list-windows -t "=$TMUX_SESSION" -F '#{window_name}' 2>/dev/null | grep -xE 'task~[0-9]+')
+}
+
+# task_rename <id> <name> <sessions>: types /rename into its window, or fails, and the next check tries
+# again. Only while the session is idle, with nothing in its input box: never into a turn, a question, a
+# permission prompt or what someone is writing there. It's pasted, as a question that opens just then
+# takes typed characters for answers, and sent once it's seen in the box. One that was left there
+# unsent is sent now.
+task_rename() {
+  local pane="" box="" before="" mark="${2%%"#$1: "*}#$1:" _
+  pane="$(window_id "$(task_window "$1")")"
+  [ -n "$pane" ] && session_idle "$pane" "$3" && box="$(input_box "$pane")" || return 1
+  mark="/rename${mark//[[:space:]]/}"
+  if [ -z "$box" ]; then
+    printf '/rename %s' "${2//[[:cntrl:]]/ }" | tmux load-buffer -b "rename-$1" - &&
+      tmux paste-buffer -p -d -b "rename-$1" -t "$pane" || return 1
+  elif [[ "$box" != "$mark"* ]]; then return 1; fi
+  # Whole once two looks in a row find the same.
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    before="$box"; sleep 0.3
+    box="$(input_box "$pane")" || return 1
+    [[ "$box" == "$mark"* ]] && [ "$box" = "$before" ] || continue
+    tmux send-keys -t "$pane" Enter; sleep 0.5
+    [ -z "$(input_box "$pane")" ]; return
+  done
+  return 1
+}
+
+# session_idle <window> <sessions>: whether the Claude Code session in that window waits for a prompt,
+# by what `claude agents --json` says of the processes on its terminal.
+session_idle() {
+  local tty; tty="$(tmux display-message -p -t "$1" '#{pane_tty}')"
+  [ -n "$tty" ] && node -e '
+    const pids = process.argv[2].split(/\s+/).map(Number);
+    const own = JSON.parse(process.argv[1]).filter((s) => pids.includes(s.pid));
+    process.exit(own.length === 1 && own[0].status === "idle" ? 0 : 1);
+  ' "$2" "$(pgrep -t "${tty#/dev/}")" 2>/dev/null
+}
+
+# input_box <window>: what is in the input box of the session there, without spaces (long text wraps),
+# or a failure when the cursor isn't at the end of one: a question or a menu is open, or someone scrolls.
+# The box is the rows from the last "❯" with a line above it (earlier messages have none) to the cursor,
+# with a line under that. A suggestion in it is dim, and counts as nothing. tmux -u: the container's locale isn't UTF-8.
+input_box() {
+  local at rows under text
+  at="$(tmux display-message -p -t "$1" '#{pane_in_mode} #{cursor_flag} #{cursor_y}')"
+  [[ "$at" == "0 1 "* ]] || return 1
+  at="${at##* }"
+  under="$(tmux -u capture-pane -p -t "$1" -S "$((at + 1))" -E "$((at + 1))")"
+  [[ "$under" == "─"* ]] || return 1
+  rows="$(tmux -u capture-pane -p -e -t "$1" -S 0 -E "$at" |
+    sed -e $'s/\x1b\\[2m.*//' -e $'s/\x1b\\[[0-9;:]*m//g' -e $'s/\xc2\xa0/ /g')"
+  text="$(awk '/^❯/ && line { text = ""; box = 1 } { text = text $0; line = /─$/ } END { if (box) print text }' <<< "$rows")"
+  [[ "$text" == "❯"* ]] || return 1
+  text="${text#❯}"
+  printf '%s' "${text//[[:space:]]/}"
 }
 
 # The supervisor's: a finished task's session is closed after TASK_LINGER seconds (time to ask it
@@ -1181,7 +1262,7 @@ case "${1:-}" in
       if [ "$UPDATE_EVERY" -gt 0 ] && [ $((SECONDS - last_update)) -ge "$UPDATE_EVERY" ]; then
         last_update=$SECONDS; update
       fi
-      keep_installing; ensure; tidy_tasks; start_rollouts; check_alerts; trim_log
+      keep_installing; ensure; rename_tasks; tidy_tasks; start_rollouts; check_alerts; trim_log
       sleep "$CHECK_EVERY" & wait $!
     done
     ;;

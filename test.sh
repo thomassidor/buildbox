@@ -43,9 +43,38 @@ case "\$1" in
   --session-id|--resume)
     printf '%s\n' "\$PWD" "\$@" >> "$T/task-args"; echo "\$BUILDBOX_TASK" >> "$T/task-ids"
     [ "\$1" = --resume ] && [ -e "$T/no-session" ] && exit 1
+    [ -e "$T/box-state" ] && exec node "$T/box.js" "$T"
     exec sleep 100000 ;;
+  agents) [ ! -e "$T/box-pid" ] || printf '[{"pid":%s,"status":"%s"}]' "\$(cat "$T/box-pid")" "\$(cat "$T/box-state")" ;;
   *) exit 0 ;;
 esac
+EOF
+# With $T/box-state there (idle, busy or waiting, as \`claude agents --json\` has it), a session draws an input
+# box as Claude Code does, or a question while it's waiting. What is sent goes to $T/box-sent, and what a
+# question gets to $T/box-answers.
+cat > "$T/box.js" <<'EOF'
+const fs = require("fs"), dir = process.argv[2], file = (name) => dir + "/box-" + name;
+let text = "", drawn = "";
+const waiting = () => fs.readFileSync(file("state"), "utf8").trim() === "waiting";
+function draw() {
+  const line = "─".repeat(process.stdout.columns), shown = text || "\x1b7\x1b[2mTry something\x1b[0m";
+  const now = waiting() ? "\x1b[?25l" + line + "\r\nTea or coffee?\r\n❯ 1. Tea\r\n  2. Coffee\r\n" + line
+    : "\x1b[?25h❯ an earlier message\r\n\r\n" + line + "\r\n❯\u00a0" + (text ? text + "\x1b7" : shown) + "\r\n" + line + "\x1b8";
+  if (now !== drawn) process.stdout.write("\x1b[2J\x1b[H" + (drawn = now));
+}
+fs.writeFileSync(file("pid"), String(process.pid));
+process.stdin.setRawMode(true); process.stdin.setEncoding("utf8");
+process.stdout.write("\x1b[?2004h");
+process.stdin.on("data", (typed) => {
+  if (waiting()) return fs.appendFileSync(file("answers"), typed);
+  for (const c of typed.replace(/\x1b\[20[01]~/g, "")) {
+    if (c === "\r") { fs.appendFileSync(file("sent"), text + "\n"); text = ""; }
+    else if (c === "\x15") text = "";
+    else text += c;
+  }
+  draw();
+});
+draw(); setInterval(draw, 100);
 EOF
 printf '#!/bin/sh\nprintf "%%s\\n" "$@" >> "%s/sent"\n' "$T" > "$T/bin/curl"
 for c in apt-get npm npx; do printf '#!/bin/sh\nexit 1\n' > "$T/bin/$c"; done
@@ -380,6 +409,53 @@ test_task() {
   check "it has them too" test "$(sed -n '/^--session-id$/,$p' "$T/task-args" | grep -xcE -- '--model|opus|--effort|max')" = 4
 }
 
+# A session's name in the app: with the number first, and DONE once the task is, when nothing is in the way.
+# shellcheck disable=SC2317,SC2329  # its helpers are called through check and eventually
+test_names() {
+  local dir="$STATE_DIR/tasks" id name window
+  sent() { [ "$(tail -n 1 "$T/box-sent")" = "$1" ]; }
+  sends() { [ "$(wc -l < "$T/box-sent")" = "$1" ]; }
+  shows() { tmux -u capture-pane -p -t "$window" | grep -qF -- "$1"; }
+  rm -f "$T/no-session"; : > "$T/box-sent"; : > "$T/box-answers"; : > "$T/task-args"
+  # In the locale of the container, which has none set.
+  stop_supervisor; LANG=C start_supervisor
+  make_repo names; rc clone "$T/src/names" >/dev/null 2>&1
+  echo busy > "$T/box-state"
+  id="$(rc task add names 'Æbler & "pears", with a title that is too long for one row of a window' | sed -n 's/^#\([0-9]*\) queued.*/\1/p')"
+  name="#$id: names: Æbler & \"pears\", with a title that is too long for one row of a window"
+  rc task start "$id" >/dev/null 2>&1
+  eventually "a task's session starts" test -s "$T/box-pid"
+  check "its name begins with the number, then the project" test "$(arg_after --remote-control)" = "$name"
+  window="$(task_window_id "$id")"
+  rc task "done" "$id" >/dev/null 2>&1; sleep 3
+  check "done while its turn goes on, it isn't renamed" sends 0
+  echo waiting > "$T/box-state"; sleep 3
+  check "nor is anything typed into a question" test ! -s "$T/box-answers"
+  echo busy > "$T/box-state"; sleep 0.5
+  tmux send-keys -t "$window" -l "half a thought"; sleep 0.5; echo idle > "$T/box-state"; sleep 3
+  check "nor into what someone is writing" shows "half a thought"
+  check "which isn't sent" sends 0
+  tmux send-keys -t "$window" C-u
+  eventually "idle, with an empty box, it's renamed" sent "/rename DONE - $name"
+  eventually "which is logged" logged "task~$id: its session is now called 'DONE - #$id: "
+  sleep 2; check "once" sends 1
+  rc task start "$id" >/dev/null 2>&1
+  eventually "going on, it gets its name back" sent "/rename $name"
+  rc task edit "$id" "Pears" >/dev/null
+  eventually "another title counts too" sent "/rename #$id: names: Pears"
+  rc task "done" "$id" >/dev/null 2>&1
+  eventually "done again" sent "/rename DONE - #$id: names: Pears"
+  eventually "and noted" grep -q '^DONE' "$dir/$id/named"
+
+  # A closed session is left alone; reopened, it comes back as DONE, whatever name it's started with.
+  tmux kill-window -t "$window"; rm "$T/box-pid"; rc task review "$id" >/dev/null 2>&1; sleep 2
+  check "a session that's closed is left alone" sends 4
+  rc task start "$id" >/dev/null 2>&1
+  eventually "reopened, it gets the name that fits" sent "/rename #$id: names: Pears"
+  rc task cancel "$id" >/dev/null 2>&1; rm -f "$T"/box-state "$T"/box-pid
+  stop_supervisor; start_supervisor
+}
+
 # Rollouts: they start by themselves, in the project's own folder, and never at the cost of work in it.
 # shellcheck disable=SC2317,SC2329  # its helpers are called through check and eventually
 test_rollout() {
@@ -598,7 +674,7 @@ test_submodule() {
   read -r p f < "$T/sub"; passed=$p failed=$f
 }
 
-ALL="help harness supervise clone add service remove backoff fixes folders task rollout alerts install update submodule"
+ALL="help harness supervise clone add service remove backoff fixes folders task names rollout alerts install update submodule"
 tests=("$@")
 [ ${#tests[@]} -gt 0 ] || read -ra tests <<< "$ALL"
 for t in "${tests[@]}"; do
