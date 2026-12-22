@@ -1101,10 +1101,21 @@ input_box() {
   printf '%s' "${text//[[:space:]]/}"
 }
 
-# When a task was last active: when its status was written, or its session's conversation, if that was
-# later. Not whether it's idle: Claude Code calls a session with a forgotten background command busy.
+# When a task was last active: when its status was written, or the last message in its session's
+# conversation, if that was later. Not the conversation file's own time: Claude Code keeps adding to an
+# idle session's file, and after most of an hour sums it up by itself (isCompactSummary). Nor whether the
+# session is idle: Claude Code calls one with a forgotten background command busy.
 task_active() {
-  stat -c %Y "$TASKS/$1/status" "$HOME"/.claude/projects/*/"$(task_get "$1" session)".jsonl 2>/dev/null | sort -n | tail -n 1
+  local file at latest
+  latest="$(stat -c %Y "$TASKS/$1/status")"
+  for file in "$HOME"/.claude/projects/*/"$(task_get "$1" session)".jsonl; do
+    [ -f "$file" ] || continue
+    at="$(tac "$file" | awk '/"type":"(user|assistant)"/ && !/"isMeta":true/ && !/"isCompactSummary":true/ { print; exit }' |
+      grep -o '"timestamp":"[^"]*"' | tail -n 1 | cut -d '"' -f 4)"
+    at="$(date -d "${at:-@0}" +%s 2>/dev/null)" || continue
+    [ "$at" -le "$latest" ] || latest="$at"
+  done
+  echo "$latest"
 }
 
 # The supervisor's: a finished task's session is closed once nobody has used it for TASK_LINGER seconds
@@ -1119,7 +1130,8 @@ tidy_tasks() {
     status="$(<"${dir}status")"
     case "$status" in done|cancelled) ;; *) continue ;; esac
     id="$(basename "$dir")"
-    [ "$(task_get "$id" tidied)" != yes ] && [ $((now - $(task_active "$id"))) -ge "$TASK_LINGER" ] || continue
+    [ "$(task_get "$id" tidied)" != yes ] && [ $((now - $(stat -c %Y "${dir}status"))) -ge "$TASK_LINGER" ] &&
+      [ $((now - $(task_active "$id"))) -ge "$TASK_LINGER" ] || continue
     stop_window "$(task_window "$id")"
     task_drop_tree "$id" ||
       log "$(task_window "$id"): $(task_tree_dir "$id") kept: it has work that isn't committed or pushed"
