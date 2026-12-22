@@ -25,7 +25,7 @@ Open DSM (the NAS's own web pages) → **Package Center** → search **Container
 
 ### 3. Copy the container's description
 
-Open [compose.yaml](https://raw.githubusercontent.com/thomassidor/buildbox/main/compose.yaml), select everything and copy it. There is nothing in it to change.
+Open [compose.yaml](https://github.com/thomassidor/buildbox/raw/main/compose.yaml), select everything and copy it. There is nothing in it to change.
 
 ### 4. Create the project
 
@@ -116,7 +116,7 @@ Any always-on machine with Docker Compose works the same way. The automatic test
 1. In a terminal:
    ```
    mkdir buildbox && cd buildbox
-   curl -fsSLO https://raw.githubusercontent.com/thomassidor/buildbox/main/compose.yaml
+   curl -fsSLO https://github.com/thomassidor/buildbox/raw/main/compose.yaml
    docker compose up -d
    ```
 2. Open `http://<the machine's address>:4399` (on the machine itself: `http://localhost:4399`). `docker logs buildbox` shows the setup code.

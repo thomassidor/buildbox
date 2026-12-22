@@ -60,7 +60,7 @@ You need a paid Claude plan (Pro, Max, Team or Enterprise) and a machine that's 
 
 1. Install **Container Manager** from Package Center.
 2. In File Station, create the folder `docker/buildbox`.
-3. Copy [`compose.yaml`](https://raw.githubusercontent.com/thomassidor/buildbox/main/compose.yaml). There is nothing in it to change.
+3. Copy [`compose.yaml`](https://github.com/thomassidor/buildbox/raw/main/compose.yaml). There is nothing in it to change.
 4. In Container Manager, go to **Project** → Create. Use the name `buildbox`, the path `docker/buildbox`, and paste the file.
 5. Open `http://<NAS address>:4399`, the box's setup page. It asks for the setup code from the container's log, so nobody else can claim your box.
 6. Log in to Claude there, which also turns on Remote Control.
