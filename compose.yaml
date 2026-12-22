@@ -1,27 +1,35 @@
-# The buildbox container, for a Container Manager project (Project → Create, path docker/buildbox;
-# SETUP.md step 3). The project's folder is the volume: `.` here is docker/buildbox, /work inside.
-# On an empty volume the command clones this repo (public, no login needed) and then supervises;
-# after that `rc.sh login` in a terminal is the only step left. Changing this file and rebuilding
-# the project re-creates the container; the volume keeps the logins, the repos and state/.
+# The buildbox container. SETUP.md says step by step what to do with this file; in short:
+#   Synology: Container Manager → Project → Create, path docker/buildbox, paste all of this.
+#   Elsewhere: put this file in an empty folder and run `docker compose up -d` there.
+# Then open http://<this machine's address>:4399 and give the setup code from the container's log.
+#
+# Nothing in here has to be changed. The folder with this file becomes /work in the container and keeps the
+# logins, the repos and all settings, so the container itself can be re-created at any time.
 services:
   buildbox:
     image: node:24-bookworm
     container_name: buildbox
-    hostname: buildbox  # the device name in the Claude app (else the container ID)
+    hostname: buildbox  # the device's name in the Claude app
     restart: always
     environment:
       HOME: /work/home
-    # The services' ports (a repo's .buildbox/serve.sh), on the NAS's address.
+    # 4399 is the setup page, only open while Claude isn't logged in. The others are for web apps you run on
+    # the box (a repo's .buildbox/serve.sh).
     ports:
       - "4300-4399:4300-4399"
     volumes:
       - .:/work
+    # The first time, this fetches buildbox itself (public, no login needed); after that it only starts it.
     command:
       - bash
       - -c
       - >-
         mkdir -p /work/home;
         [ -x /work/buildbox/rc.sh ] ||
-        git clone https://github.com/thomassidor/buildbox.git /work/buildbox ||
-        { sleep 30; exit 1; };
+        { echo "buildbox: fetching it from GitHub, the first time only";
+        rm -rf /work/.buildbox-new;
+        git clone -q https://github.com/thomassidor/buildbox.git /work/.buildbox-new &&
+        mv -T /work/.buildbox-new /work/buildbox; } ||
+        { echo "buildbox: that failed, see the line above. Does this machine have internet access? Trying again in 30 seconds.";
+        sleep 30; exit 1; };
         exec bash /work/buildbox/rc.sh supervise

@@ -1,4 +1,4 @@
-# rc.sh's tests (test.sh, a stand-in claude in a scratch folder) and shellcheck, on every push and pull request.
+# rc.sh's tests (test.sh, a stand-in claude in a scratch folder), a real install (test-compose.sh) and shellcheck, on every push and pull request.
 name: test
 on:
   push:
@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       # The runner's image has it.
-      - run: shellcheck rc.sh test.sh chromium-render
+      - run: shellcheck rc.sh test.sh test-compose.sh chromium-render
   test:
     runs-on: ubuntu-latest
     strategy:
@@ -27,3 +27,13 @@ jobs:
           node-version: 24
       - run: sudo apt-get update -q && sudo apt-get install -y -q tmux
       - run: ./test.sh ${{ matrix.part }}
+  # A real install with Docker, from an empty folder, with this branch's code.
+  compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./test-compose.sh "$URL" "$BRANCH"
+        env:
+          URL: ${{ github.event.pull_request.head.repo.clone_url || format('{0}/{1}.git', github.server_url, github.repository) }}
+          BRANCH: ${{ github.head_ref || github.ref_name }}

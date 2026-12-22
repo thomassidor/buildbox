@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Set up buildbox</title>
+<meta name="color-scheme" content="dark light">
+<link rel="stylesheet" href="style.css">
+<script src="page.js" defer></script>
+</head>
+<body>
+<main>
+  <h1>Set up buildbox</h1>
+  <p id="gone" class="note bad" role="alert" hidden>The box doesn't answer. If its container was just restarted, wait a minute and reload this page; you then need the new setup code.</p>
+
+  <section id="code-step">
+    <h2>Setup code</h2>
+    <p>This shows that the box is yours. The code is in the container's log, which only you can open:</p>
+    <ul>
+      <li><strong>Synology:</strong> Container Manager → Container → select <code>buildbox</code> → Details → Log. Look for <strong>SETUP CODE</strong>.</li>
+      <li><strong>Other machines:</strong> run <code>docker logs buildbox</code>.</li>
+    </ul>
+    <form id="code-form">
+      <label for="code">Code</label>
+      <div class="row">
+        <input id="code" placeholder="ABCD-EFGH" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="20" required>
+        <button>Continue</button>
+      </div>
+      <p id="code-error" class="note bad" role="alert" hidden></p>
+    </form>
+  </section>
+
+  <div id="steps" hidden>
+    <div id="warnings"></div>
+
+    <section id="install-step">
+      <h2><span class="mark"></span>1. Installing</h2>
+      <p id="install-text"></p>
+      <pre id="install-log" hidden></pre>
+    </section>
+
+    <section id="claude-step">
+      <h2><span class="mark"></span>2. Claude</h2>
+      <div id="claude-out">
+        <p>Log in with the Claude account you use in the Claude app. It needs a paid plan: Pro, Max, Team or Enterprise.</p>
+        <p>This also turns on <strong>Remote Control</strong>: whoever is signed in to that account can then start sessions that run commands on this box.</p>
+        <button id="claude-start">Log in and turn on Remote Control</button>
+      </div>
+      <div id="claude-link" hidden>
+        <ol>
+          <li><a id="claude-url" class="button" target="_blank" rel="noopener noreferrer">Open Claude's login page</a></li>
+          <li>Log in there and approve. The page then shows a code: copy it.</li>
+          <li>
+            <form id="claude-form">
+              <label for="claude-code">Paste the code here</label>
+              <div class="row">
+                <input id="claude-code" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+                <button>Log in</button>
+              </div>
+            </form>
+          </li>
+        </ol>
+        <button id="claude-again" class="plain">Start again with a new link</button>
+      </div>
+      <p id="claude-busy" class="busy" hidden></p>
+      <p id="claude-in" hidden></p>
+      <p id="claude-error" class="note bad" role="alert" hidden></p>
+      <pre id="remote-log" hidden></pre>
+    </section>
+
+    <section id="github-step">
+      <h2><span class="mark"></span>3. GitHub <small>(you can skip this)</small></h2>
+      <div id="github-out">
+        <p>Private repos, pushing and pull requests need it. The box can then reach every repo your account can. You can also do it later, by asking a session to log in to GitHub.</p>
+        <button id="github-start">Log in to GitHub</button>
+      </div>
+      <div id="github-code" hidden>
+        <ol>
+          <li>Copy this code: <strong id="github-digits" class="digits"></strong></li>
+          <li><a id="github-url" class="button" target="_blank" rel="noopener noreferrer">Open GitHub</a></li>
+          <li>Enter the code there and approve. This page then goes on by itself.</li>
+        </ol>
+        <button id="github-again" class="plain">Start again with a new code</button>
+      </div>
+      <p id="github-busy" class="busy" hidden>Asking GitHub for a code…</p>
+      <p id="github-in" hidden></p>
+      <p id="github-error" class="note bad" role="alert" hidden></p>
+    </section>
+
+    <section id="finish-step">
+      <h2>4. Finish</h2>
+      <p id="finish-text">First log in to Claude.</p>
+      <button id="finish" disabled>Finish setup</button>
+      <p id="finish-error" class="note bad" role="alert" hidden></p>
+    </section>
+  </div>
+
+  <section id="done" hidden>
+    <h2>Your box is ready</h2>
+    <p>This page is closed now. You won't need it again, unless Claude's login ends one day: then it opens by itself, with a new code.</p>
+    <ol>
+      <li>Open the <strong>Claude app</strong> on your phone and go to <strong>Code</strong> (or open <a id="done-url" target="_blank" rel="noopener noreferrer">claude.ai/code</a>).</li>
+      <li>Start a session on the device <strong>buildbox</strong>, in the folder <strong>buildbox</strong>.</li>
+      <li>Say: <em>Is this box working? What can I do with it?</em></li>
+      <li>Then add a repo of your own: <em>Add my repo your-name/your-repo to the box.</em></li>
+    </ol>
+  </section>
+</main>
+</body>
+</html>

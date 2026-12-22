@@ -18,8 +18,8 @@
 #                                         restarts a folder's service, or its Remote Control (which
 #                                         drops its sessions; not the one of the session asking)
 #   rc.sh task ...                        the task queue of all projects (`rc.sh task` shows its commands)
-#   rc.sh login                           logs Claude Code and the GitHub CLI in (what isn't already),
-#                                         has git use gh's login and sets git's name: a new box's one step
+#   rc.sh login                           logs Claude Code and, if you like, the GitHub CLI in (what isn't
+#                                         already), in a terminal; without one, the setup page does the same
 #   rc.sh install                         installs what the container lacks: tmux, Claude Code, the
 #                                         GitHub CLI (gh), python (python-is-python3, Pillow), knip and
 #                                         jscpd (dead code, copy-paste), and what state/extras lists
@@ -31,6 +31,9 @@
 # with an executable .buildbox/serve.sh has a service too: that script, kept running in a window
 # of its own (<folder>~serve), e.g. a web app on a port compose.yaml publishes (4300-4399).
 #
+# While Claude Code isn't logged in, `supervise` keeps the setup page (setup/server.mjs) open on SETUP_PORT:
+# the logins from a browser, for who has the setup code it prints in the container's log.
+#
 # BOX_CONFIG names a settings folder of your own, a private repo with this one as a submodule (its
 # rc.sh sets it; README.md's "A settings folder of your own"). It is the base folder, with state/,
 # and its claude-settings.json and claude-user.md go over this repo's. Without it, this folder is.
@@ -40,7 +43,7 @@ set -u
 help() { awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; }
 
 case "${1:-}" in
-  supervise|run|serve|clone|add|remove|restart|list|logs|login|install|install-extras|task|task-run) ;;
+  supervise|run|serve|clone|add|remove|restart|list|logs|login|install|install-extras|task|task-run|claude-ready|github-ready|remote-status) ;;
   *) help; exit 1 ;;
 esac
 
@@ -65,11 +68,16 @@ TASK_BUSY="${TASK_BUSY:-3600}"         # the same for one that is still at work,
 TASK_WAIT="${TASK_WAIT:-7000}"         # seconds `task wait` waits: just under the 2 hours that Claude Code
                                        # gives a background command in a Remote Control session, at most
 EXTRAS_TIMEOUT="${EXTRAS_TIMEOUT:-1800}" # seconds the other installs may take together
+SETUP_PORT="${SETUP_PORT:-4399}"       # the setup page's port, while Claude Code isn't logged in; 0 turns it off
+SETUP_EVERY="${SETUP_EVERY:-60}"       # seconds between looks whether a failing Remote Control means the login ended
 BOX_HOME="${BOX_HOME:-$WORK/home}"
 export TERM="${TERM:-xterm-256color}"
 
 mkdir -p "$STATE"
 touch "$LIST"
+
+LOGIN_HINT="Claude Code isn't logged in; open the setup page (http://<this machine's address>:$SETUP_PORT), or run rc.sh login in a terminal"
+[ "$SETUP_PORT" = 0 ] && LOGIN_HINT="Claude Code isn't logged in; run rc.sh login in a terminal"
 
 log() { echo "$(date '+%F %T') $*" | tee -a "$STATE/rc.log" >&2; }
 die() { echo "$*" >&2; exit 1; }
@@ -119,19 +127,34 @@ own_window() {
 trust() {
   local repo
   repo="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" && repo="${repo%/.git}"
+  edit_claude_json '
+    c.projects ??= {};
+    const asks = args.filter((dir) => dir && c.projects[dir]?.hasTrustDialogAccepted !== true);
+    for (const dir of asks) (c.projects[dir] ??= {}).hasTrustDialogAccepted = true;
+    return asks.length > 0;
+  ' "$1" "${repo:-}" || log "couldn't mark $1 trusted"
+}
+
+# edit_claude_json <js> [args...]: changes ~/.claude.json, as `c` in the js, which returns whether to write it.
+edit_claude_json() {
   node -e '
     const fs = require("fs"), f = require("os").homedir() + "/.claude.json";
     // A file that is there but does not parse (Claude Code halfway through writing it) is left
-    // alone: writing {projects} over it would lose the rest. The next start tries again.
+    // alone: writing a new one over it would lose the rest. The next start tries again.
     let text = "{}"; try { text = fs.readFileSync(f, "utf8"); } catch (e) { if (e.code !== "ENOENT") throw e; }
     const c = JSON.parse(text);
-    c.projects ??= {};
-    const asks = process.argv.slice(1).filter((dir) => dir && c.projects[dir]?.hasTrustDialogAccepted !== true);
-    if (!asks.length) process.exit();
-    for (const dir of asks) (c.projects[dir] ??= {}).hasTrustDialogAccepted = true;
-    fs.writeFileSync(f + ".tmp", JSON.stringify(c, null, 2)); fs.renameSync(f + ".tmp", f);
-  ' "$1" "${repo:-}" 2>/dev/null || log "couldn't mark $1 trusted"
+    if (!new Function("c", "args", process.argv[1])(c, process.argv.slice(2))) process.exit();
+    fs.writeFileSync(f + ".tmp", JSON.stringify(c, null, 2), { mode: 0o600 }); fs.renameSync(f + ".tmp", f);
+  ' "$@" 2>/dev/null
 }
+
+# The first time, `claude remote-control` asks "Enable Remote Control? (y/n)" in a window nobody looks at, and
+# waits. Whoever logs the box in is asked instead (rc.sh login, the setup page), and a yes is kept
+# where Claude Code keeps its own.
+remote_control_allowed() {
+  node -e 'process.exit(require(require("os").homedir() + "/.claude.json").remoteDialogSeen === true ? 0 : 1)' 2>/dev/null
+}
+allow_remote_control() { edit_claude_json 'if (c.remoteDialogSeen === true) return false; return c.remoteDialogSeen = true;'; }
 
 # The supervisor and a clone or add run at the same time can both find a folder not running;
 # the lock makes the second one see the first one's window, so a folder never gets two. A folder
@@ -160,7 +183,7 @@ open_window() {
   local cmd
   # A tmux window gets the tmux server's environment, not ours, so the settings go along.
   printf -v cmd '%q ' env "HOME=$HOME" "WORK=$WORK" "STATE=$STATE" "BOX_HOME=$BOX_HOME" "BOX_CONFIG=$CONFIG" \
-    "CLAUDE_BIN=$CLAUDE_BIN" "TMUX_SESSION=$TMUX_SESSION" "HEALTHY_AFTER=$HEALTHY_AFTER" bash "$BOX/rc.sh" "$2" "$3"
+    "CLAUDE_BIN=$CLAUDE_BIN" "TMUX_SESSION=$TMUX_SESSION" "HEALTHY_AFTER=$HEALTHY_AFTER" "SETUP_PORT=$SETUP_PORT" bash "$BOX/rc.sh" "$2" "$3"
   # `=` and `:` name the session exactly: a bare name can also mean a window called that.
   if tmux has-session -t "=$TMUX_SESSION" 2>/dev/null; then
     tmux new-window -d -t "=$TMUX_SESSION:" -n "$1" "$cmd"
@@ -201,7 +224,7 @@ keep_running() {
     log "$name: $what exited ($code) after ${took}s, restarting in ${wait}s"
     if [ "$quick" -eq 3 ]; then
       [ "$what" = remote-control ] && ! logged_in &&
-        log "$name: Claude Code isn't logged in; run rc.sh login in a terminal"
+        log "$name: $LOGIN_HINT"
       log "$name: keeps exiting right away; see rc.sh logs $(window "$dir")"
     fi
     sleep "$wait"
@@ -247,12 +270,15 @@ install_essentials() {
   essentials_there || ( flock 9 && install_essentials_now 9>&- ) 9>"$STATE/install.lock"
 }
 
+# What the installers print goes to install.log: the container's log is where the setup code is.
 install_essentials_now() {
-  command -v tmux >/dev/null || { log "installing tmux"; apt-get update -q && apt-get install -y -q tmux; } ||
-    log "installing tmux failed"
-  command -v "$CLAUDE_BIN" >/dev/null || { log "installing Claude Code"; npm install -g @anthropic-ai/claude-code; } ||
-    log "installing Claude Code failed"
-  command -v gh >/dev/null || install_gh || log "installing the GitHub CLI failed"
+  local out="$STATE/install.log"
+  command -v tmux >/dev/null || { log "installing tmux"; { apt-get update -q && apt-get install -y -q tmux; } >> "$out" 2>&1; } ||
+    log "installing tmux failed; see state/install.log"
+  command -v "$CLAUDE_BIN" >/dev/null || { log "installing Claude Code"; npm install -g @anthropic-ai/claude-code >> "$out" 2>&1; } ||
+    log "installing Claude Code failed; see state/install.log"
+  command -v gh >/dev/null || { log "installing the GitHub CLI"; install_gh >> "$out" 2>&1; } ||
+    log "installing the GitHub CLI failed; see state/install.log"
   essentials_there
 }
 
@@ -289,7 +315,6 @@ keep_installing() {
 # The GitHub CLI, from GitHub's apt repository. Its login (~/.config/gh) is on the volume, and
 # `gh auth setup-git` has git use it for github.com, so only the program needs installing again.
 install_gh() {
-  log "installing the GitHub CLI"
   local key=/etc/apt/keyrings/githubcli-archive-keyring.gpg
   mkdir -p /etc/apt/keyrings &&
     curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o "$key" &&
@@ -470,6 +495,8 @@ update() {
 FAILING="$STATE/failing"
 failing() { mkdir -p "$FAILING" && date +%s >> "$FAILING/$1"; }
 working() { rm -f "$FAILING/$1"; }
+# More than one failure, and no run that lasted since.
+keeps_failing() { [ -f "$FAILING/$1" ] && [ "$(wc -l < "$FAILING/$1")" -ge 2 ]; }
 # A window that's gone for good: nothing more to say about it.
 forget() { rm -f "$FAILING/$1" "$FAILING/$1.alerted" "$FAILING/$1.tried"; }
 
@@ -546,41 +573,104 @@ trim_log() {
 
 logged_in() { "$CLAUDE_BIN" auth status >/dev/null 2>&1; }
 
-# The one step a new box needs from someone: the logins, each only when it's missing. Claude Code's
-# and gh's each print a link to open and take a code back; both stay in the home folder on the volume.
+# The logins in a terminal, each only when it's missing: what the setup page does in a browser. Claude Code's
+# and gh's each print a link to open; both stay in the home folder on the volume. GitHub's can wait.
 login() {
-  local fresh=0 dir
-  if ! { command -v "$CLAUDE_BIN" && command -v gh && command -v tmux; } >/dev/null; then
-    echo "installing what's missing first (a minute or two)"; install_missing
+  local ready=0
+  if ! essentials_there; then
+    echo "installing what's missing first (a minute or two)"
+    install_essentials || die "installing failed: is the internet reachable from here? See $STATE/install.log, then run rc.sh login again"
   fi
   if logged_in; then echo "Claude Code: logged in"
   else
     echo "== Claude Code: open the link, log in, paste the code back"
     "$CLAUDE_BIN" auth login || die "Claude Code's login failed; run rc.sh login again"
     logged_in || die "Claude Code still isn't logged in; run rc.sh login again"
-    fresh=1; log "login: Claude Code logged in"
+    ready=1; log "login: Claude Code logged in"
   fi
+  if ! remote_control_allowed; then
+    echo "== Remote Control: whoever is signed in to your Claude account, in the Claude app or on claude.ai,"
+    echo "   can then start sessions that run commands on this box. Without it, buildbox does nothing."
+    if yes_to "Turn it on?"; then ready=1; else echo "Remote Control stays off; run rc.sh login again to turn it on"; fi
+  fi
+  [ "$ready" = 0 ] || claude_ready
   if gh auth status -h github.com >/dev/null 2>&1; then echo "GitHub: logged in"
+  elif [ -t 0 ] && ! yes_to "== GitHub: log in too? Private repos, pushing and pull requests need it."; then
+    echo "GitHub: skipped; rc.sh login asks again"
   else
     echo "== GitHub: enter the code it shows at https://github.com/login/device"
     gh auth login -h github.com -p https -w -s workflow || die "GitHub's login failed; run rc.sh login again"
     log "login: GitHub logged in"
   fi
-  gh auth setup-git || die "gh auth setup-git failed"
-  git config --global user.name >/dev/null || git config --global user.name Claude
-  git config --global user.email >/dev/null || git config --global user.email noreply@anthropic.com
-  # The Remote Controls were waiting for the login, up to 5 minutes apart: started again now, so
-  # they come up at once. None of them was connected, so no session drops.
-  if [ "$fresh" = 1 ]; then
-    while read -r dir; do stop "$dir"; done < <(folders)
-    if [ -n "$(pgrep -f 'rc\.sh supervise' 2>/dev/null)" ]; then
-      echo "the Remote Controls start again within ${CHECK_EVERY}s"
-    else
-      echo "no supervisor running: the container's command starts it"
-    fi
-  fi
+  github_ready || die "gh auth setup-git failed"
   echo "== done"
 }
+
+# yes_to <question>: Enter is a yes, and so is no terminal to ask in.
+yes_to() {
+  local answer
+  [ -t 0 ] || return 0
+  read -r -p "$1 [Y/n] " answer
+  [[ ! "$answer" =~ ^[Nn] ]]
+}
+
+# After Claude Code's login and a yes to Remote Control. The Remote Controls were waiting for them, up to 5
+# minutes apart: started again now, so they come up at once. None of them was connected, so no session drops.
+claude_ready() {
+  local dir
+  allow_remote_control || log "couldn't turn Remote Control on in $HOME/.claude.json"
+  while read -r dir; do stop "$dir"; done < <(folders)
+  if [ -n "$(pgrep -f 'rc\.sh supervise' 2>/dev/null)" ]; then
+    echo "the Remote Controls start again within ${CHECK_EVERY}s"
+  else
+    echo "no supervisor running: the container's command starts it"
+  fi
+}
+
+# git's name, and gh's login for github.com when there is one.
+github_ready() {
+  git config --global user.name >/dev/null || git config --global user.name Claude
+  git config --global user.email >/dev/null || git config --global user.email noreply@anthropic.com
+  ! gh auth status -h github.com >/dev/null 2>&1 || gh auth setup-git
+}
+
+# For the setup page: `connected` and the link to the base folder in the Claude app, or `waiting` and the end
+# of its Remote Control's screen, which says what's wrong.
+remote_status() {
+  local id screen=""
+  id="$(window_id "$(window "$CONFIG")")"
+  [ -n "$id" ] && screen="$(tmux capture-pane -p -J -t "$id" 2>/dev/null)"
+  if grep -qw Connected <<< "$screen"; then
+    echo connected; grep -oE 'https://claude\.ai/code[^[:space:]]*' <<< "$screen" | tail -n 1
+  else
+    echo waiting; grep '[^[:space:]]' <<< "$screen" | tail -n 8
+  fi
+}
+
+# The setup page (setup/server.mjs): open while Claude Code isn't logged in, until someone has finished there.
+# At the supervisor's start (`now`) that's looked up; after it only when the base folder's Remote Control
+# fails, at most every SETUP_EVERY seconds, as asking Claude Code takes a second or two of the NAS's CPU. Before it is
+# installed, a box without its login file is a new one, and the page shows how the installing goes.
+last_setup=-$SETUP_EVERY
+setup_page() {
+  [ "$SETUP_PORT" != 0 ] && ! setup_page_open || return 0
+  [ "${1:-}" = now ] || [ $((SECONDS - last_setup)) -ge "$SETUP_EVERY" ] || return 0
+  if command -v "$CLAUDE_BIN" >/dev/null; then
+    [ "${1:-}" = now ] || [ -e "$FAILING/$(window "$CONFIG")" ] || return 0
+    last_setup=$SECONDS
+    logged_in && return 0
+  elif [ -e "$HOME/.claude/.credentials.json" ]; then return 0
+  fi
+  last_setup=$SECONDS
+  RC="$BOX/rc.sh" STATE="$STATE" CLAUDE_BIN="$CLAUDE_BIN" SETUP_PORT="$SETUP_PORT" node "$BOX/setup/server.mjs" &
+  echo $! > "$STATE/setup.pid"
+  log "the setup page opens on port $SETUP_PORT"
+}
+setup_page_open() {
+  local pid
+  pid="$(cat "$STATE/setup.pid" 2>/dev/null)" && [ -n "$pid" ] && grep -qaF setup/server.mjs "/proc/$pid/cmdline" 2>/dev/null
+}
+close_setup_page() { setup_page_open && kill "$(cat "$STATE/setup.pid")" 2>/dev/null; rm -f "$STATE/setup.pid"; }
 
 # Tasks: a queue for every project, one folder a task in state/tasks/<id>, one file a field (status,
 # project, title, details, after, base, model, effort, session ...). A task only starts when someone runs
@@ -1338,11 +1428,12 @@ supervise_folder() {
 
 case "${1:-}" in
   supervise)
-    trap 'log "supervisor stopped"; exit 0' TERM INT
+    trap 'log "supervisor stopped"; close_setup_page; exit 0' TERM INT
     log "supervisor started"
     RUNNING_SUMS="$(rc_sums)"
+    setup_page now
     keep_installing
-    logged_in || log "Claude Code isn't logged in; run rc.sh login in a terminal"
+    setup_page_open || logged_in || log "$LOGIN_HINT"
     apply_settings
     apply_instructions
     apply_skills
@@ -1351,7 +1442,7 @@ case "${1:-}" in
       if [ "$UPDATE_EVERY" -gt 0 ] && [ $((SECONDS - last_update)) -ge "$UPDATE_EVERY" ]; then
         last_update=$SECONDS; update
       fi
-      keep_installing; ensure; check_startups; rename_tasks; tidy_tasks; start_rollouts; check_alerts; trim_log
+      keep_installing; ensure; setup_page; check_startups; rename_tasks; tidy_tasks; start_rollouts; check_alerts; trim_log
       sleep "$CHECK_EVERY" & wait $!
     done
     ;;
@@ -1368,7 +1459,16 @@ case "${1:-}" in
     install_extras
     ;;
   login)
-    login
+    login && close_setup_page
+    ;;
+  claude-ready)   # these three are the setup page's
+    claude_ready
+    ;;
+  github-ready)
+    github_ready
+    ;;
+  remote-status)
+    remote_status
     ;;
   run)
     run "${2:?usage: rc.sh run <folder>}"
@@ -1453,11 +1553,18 @@ case "${1:-}" in
     ;;
   list)
     while read -r dir; do
-      if running "$dir"; then echo "running  $dir"; else echo "stopped  $dir"; fi
+      if ! running "$dir"; then echo "stopped  $dir"
+      elif keeps_failing "$(window "$dir")"; then echo "failing  $dir"
+      else echo "running  $dir"; fi
       if serves "$dir"; then
-        if service_running "$dir"; then echo "running  $dir (service)"; else echo "stopped  $dir (service)"; fi
+        if ! service_running "$dir"; then echo "stopped  $dir (service)"
+        elif keeps_failing "$(serve_window "$dir")"; then echo "failing  $dir (service)"
+        else echo "running  $dir (service)"; fi
       fi
     done < <(folders)
+    # A new box's two reasons for that. The login is only looked up when something fails: it takes a second.
+    if keeps_failing "$(window "$CONFIG")" && ! logged_in; then echo "$LOGIN_HINT" >&2
+    elif ! remote_control_allowed; then echo "Remote Control hasn't been turned on yet: run rc.sh login in a terminal" >&2; fi
     ;;
   *)
     help
