@@ -50,7 +50,7 @@ flowchart LR
 - **Logins survive.** The home folder is on the NAS volume, so logins to Claude Code, GitHub and other tools are kept when the container is re-created.
 - **Repos set themselves up.** A cloned repo runs its own `.buildbox/setup.sh`, or `npm ci` for a Node project.
 - **Services.** A repo with `.buildbox/serve.sh` is also kept running as a web app on the home network.
-- **A task queue.** Tell any session what should be done in which project. Start the tasks you pick, and each one runs as a session of its own.
+- **A task queue.** Tell any session what should be done in which project. Start the tasks you pick, and each one runs as a session of its own. What a task leaves to put live can follow by itself, if you allow it.
 - **Phone first.** Sessions start in auto mode, ask questions as choices you tap, and can send files (renders, reports) to the app.
 - **Careful by default.** Sessions use auto mode, never `bypassPermissions`. Services are only reachable on the home network. Revoking the GitHub CLI's access on GitHub cuts the box off.
 
@@ -108,16 +108,31 @@ One queue for every project on the box. You use it by talking to a session in an
 
 How it works:
 
-- **Nothing starts by itself.** A task runs when you pick it, never because it's in the queue. A task can add others, not start them.
+- **You pick what starts.** A task runs when you pick it, never because it's in the queue. A task can add others, not start them. The one exception is a [rollout](#rollouts), in the projects you allow it for.
 - **Its own copy.** A task gets a worktree in `/work/.tasks/<project>-<id>`, on a new branch from the newest commit of the branch the project's folder is on (or `--base <branch>`). It's set up like a cloned repo.
 - **It ends with a pull request.** The session tests its work, opens a pull request and marks the task `review`, or `stuck` when it needs an answer. It doesn't merge or deploy.
 - **You hear how it ends.** The session that started a task waits for it in the background, and tells you when it's in review, done, stuck or stopped, with its note and what to do next. (It runs `rc.sh task wait`, which ends when one of the tasks does, or after almost 2 hours, the most Claude Code gives a background command there; the session then starts it again.) If that session is gone, ask any other one how things stand.
-- **Order.** `--after <id>` holds a task back until another is done. At most 3 run at once (`TASKS_MAX`).
+- **Order.** `--after <id>` holds a task back until another is done. At most 3 run at once (`TASKS_MAX`), rollouts included.
 - **Model and effort.** Name them when you add a task (*"… with Opus, effort high"*) and its session runs with them, also when it's started again: `--model <model>` (an alias such as `opus`, or a full name such as `claude-opus-5-6`) and `--effort <level>` (`low`, `medium`, `high`, `xhigh` or `max`). Without them a task gets Claude Code's defaults. `rc.sh task edit` changes them; for a session that's running, that counts from its next start.
 - **After a restart** of the container, a task that was running shows as `stopped`. Starting it again goes on with the same conversation.
 - **Tidying up.** An hour after a task is done or in review, its session closes. A finished task's worktree goes too, unless it has work that isn't committed or pushed. Its branch stays.
 
-The queue is in `state/tasks/`, a folder per task. What sessions know about it is in `skills/tasks/SKILL.md`, and what a task's session is told is in `claude-task.md`.
+The queue is in `state/tasks/`, a folder per task. What sessions know about it is in `skills/tasks/SKILL.md`, and what a task's session is told is in `claude-task.md` (a rollout's: `claude-rollout.md`).
+
+### Rollouts
+
+A task's worktree has no gitignored files, so a task can't deploy with the tokens in a project's `.env`. A rollout is the kind of task that can: it runs in the project's own folder. No secret is copied or linked anywhere. A task that ends with something to put live queues a rollout with the steps (`rc.sh task add … --rollout`), and `rc.sh task edit <id> "<title>" --rollout` makes one of a task that's in the queue already.
+
+**Rollouts start by themselves only in the projects you name.** Put a project's folder name on a line of its own in `state/rollouts`, or ask a session to. Take it out to turn that off. In every other project, a rollout waits until you start it, like any task.
+
+- **When it starts.** Once every task it comes after is done; a rollout that a task queues always comes after that task. The supervisor starts it within a minute or so.
+- **When it can't,** it's tried again every minute, and `rc.sh task list` says why it waits: too many tasks run (a rollout counts towards `TASKS_MAX`; one that waits for your answer doesn't), another rollout of the project isn't finished, or the folder isn't ready.
+- **Starting is not approval.** The session is told to get your go, in that session, before each change to something live, and to change no code. That is an instruction, not a lock: the project's own `CLAUDE.md` and permission rules apply as always, so put what must never run unasked there.
+- **The folder first.** It has to be on the branch to roll out (the one the task's pull request went to, `--base`, or the default branch), without local changes or commits that aren't on origin, also in its submodules. Then it's moved forward to origin, with its submodules. Nothing is stashed, reset or overwritten: if any of that isn't so, the rollout waits.
+- **Other sessions in that folder.** Tasks have worktrees, so they aren't in the way, and there's never more than one unfinished rollout per folder. A session of the folder's own Remote Control isn't stopped from changing files, though. The rollout checks before each step that the folder is still as it was, and stops to ask when it isn't. Leave the folder alone while one runs.
+- **At the end** the folder is clean and on its branch, and nothing in it is removed. `rc.sh task done` says so if it isn't.
+- **You hear of it.** The session that waits for the task tells you when its rollout starts, asks for something and ends.
+- **No chains.** Only a task marked as a rollout can start by itself, a rollout can't queue another, and a task's session can't turn a task into one. After a restart of the container, an unfinished rollout shows as `stopped` and waits for you, as it may be halfway.
 
 ## How it behaves
 
@@ -174,7 +189,7 @@ buildbox-private/          your repo, at /work/buildbox-private
   buildbox/                this repo, as a submodule pinned to a commit
   claude-settings.json     merged over this repo's
   claude-user.md           used instead of this repo's
-  claude-task.md           told to every task's session, after this repo's (say, when it may merge)
+  claude-task.md           told to every task's session, a rollout's too, after this repo's (say, when it may merge)
   skills/<name>/SKILL.md   skills of your own, for every session
   compose.yaml             the container, starting your rc.sh
   CLAUDE.md, README.md     your notes
@@ -228,6 +243,7 @@ Switching a new box over: a private repo can't be cloned before `rc.sh login`. S
 | `HEALTHY_AFTER` | `60` | seconds a run must last to count as up, not a quick exit |
 | `ALERT_AFTER` | `900` | seconds something keeps failing before an alert goes out |
 | `TASKS_MAX` | `3` | tasks that may run at the same time |
+| `ROLLOUT_EVERY` | `60` | seconds between tries to start a rollout that can't start yet |
 | `TASK_LINGER` | `3600` | seconds a finished task's session stays open |
 | `TASK_WAIT` | `7000` | seconds `rc.sh task wait` waits before it ends by itself |
 | `INSTALL_EVERY` | `300` | seconds between tries to install tmux, Claude Code and `gh` |
@@ -248,7 +264,7 @@ By the same maker, and made to work together.
 
 ### Testing a change
 
-Run `./test.sh` (or `./test.sh clone update` for some of it). It starts `rc.sh` in a scratch folder, with a stand-in `claude` (a script that sleeps), its own tmux server and failing stand-ins for the installers. It checks the supervisor, `clone`, `add`, services, `remove`, the backoff, the task queue, updates (a new `rc.sh` while windows run, a broken one, a submodule with local changes) and an install that fails at first. It needs tmux, git, node and flock, and takes about two minutes. Started from a session on a box, it restarts itself under `env -i`, so it can't reach the box's own tmux server or folder list. GitHub Actions runs it and shellcheck on every pull request.
+Run `./test.sh` (or `./test.sh clone update` for some of it). It starts `rc.sh` in a scratch folder, with a stand-in `claude` (a script that sleeps), its own tmux server and failing stand-ins for the installers. It checks the supervisor, `clone`, `add`, services, `remove`, the backoff, the task queue, rollouts, updates (a new `rc.sh` while windows run, a broken one, a submodule with local changes) and an install that fails at first. It needs tmux, git, node and flock, and takes about two minutes. Started from a session on a box, it restarts itself under `env -i`, so it can't reach the box's own tmux server or folder list. GitHub Actions runs it and shellcheck on every pull request.
 
 Add a test for a change to `rc.sh`: a `test_<name>` function in `test.sh`, and its name in `ALL`.
 
