@@ -109,7 +109,7 @@
     <dt><code>rc.sh add &lt;repo&gt; &lt;name&gt; [branch]</code></dt>
     <dd>A git worktree of a cloned repo on its own branch, with its own Remote Control.</dd>
     <dt><code>rc.sh list</code></dt>
-    <dd>Every folder, and whether its Remote Control and service are running.</dd>
+    <dd>Every folder, and whether its Remote Control and service are running, or keep failing.</dd>
     <dt><code>rc.sh logs &lt;folder&gt; [lines]</code></dt>
     <dd>The end of a folder's screen, its service's, and its lines in the log.</dd>
     <dt><code>rc.sh restart &lt;folder&gt; [remote-control]</code></dt>
@@ -119,7 +119,7 @@
     <dt><code>rc.sh task</code></dt>
     <dd>The task queue: add, list, start and finish tasks for any project. The sessions use it for you.</dd>
     <dt><code>rc.sh login</code></dt>
-    <dd>Log in Claude Code and the GitHub CLI, whichever is missing. The one step a new box needs in a terminal.</dd>
+    <dd>The setup page's logins, in a terminal: Claude Code and the GitHub CLI, whichever is missing.</dd>
     <dt><code>rc.sh install</code></dt>
     <dd>Install what's missing: tmux, gh, Claude Code, python, code checkers, and opt-in extras such as a headless Chromium for renders.</dd>
   </dl>
@@ -127,24 +127,27 @@
 
 <section class="wrap" id="setup">
   <h2>Set one up</h2>
+  <p>You need a paid Claude plan and a machine that's always on. On a Synology NAS it all happens in the browser, in about 15 minutes, and <a href="https://github.com/thomassidor/buildbox/blob/main/SETUP.md">the setup guide</a> has every step, what you should see, and what to do when it goes wrong.</p>
   <ol class="steps">
     <li>
-      <h3>Make a folder</h3>
-      <p>In DSM, install <strong>Container Manager</strong> and make an empty shared folder, such as <code>docker/buildbox</code>. It becomes the container's <code>/work</code>.</p>
+      <h3>Make a place for it</h3>
+      <p>In DSM, install <strong>Container Manager</strong> from Package Center, and make the folder <code>docker/buildbox</code> in File Station.</p>
     </li>
     <li>
       <h3>Create the project</h3>
-      <p>Container Manager → Project → Create, with that folder as its path, and paste <a href="https://github.com/thomassidor/buildbox/blob/main/compose.yaml"><code>compose.yaml</code></a>. On an empty volume it clones buildbox and starts the supervisor.</p>
+      <p>Container Manager → Project → Create, with that folder as its path, and paste <a href="https://raw.githubusercontent.com/thomassidor/buildbox/main/compose.yaml"><code>compose.yaml</code></a>. There is nothing in it to change.</p>
     </li>
     <li>
-      <h3>Log in once</h3>
-      <p>Open a terminal in the container and run <code>/work/buildbox/rc.sh login</code>: a link and a code for Claude, a code for GitHub.</p>
+      <h3>Log in on the setup page</h3>
+      <p>Open <code>http://&lt;NAS address&gt;:4399</code> and give the setup code from the container's log, so nobody else can claim your box. Then log in to Claude, and to GitHub if you like.</p>
     </li>
     <li>
-      <h3>Add repos</h3>
-      <p>From that terminal, or by asking the buildbox session in the Claude app: <code>rc.sh clone https://github.com/you/repo</code>. Each one shows up as a device to start sessions in.</p>
+      <h3>Start a session</h3>
+      <p>In the Claude app, pick the device <code>buildbox</code> and ask it something. Then say <em>Add my repo your-name/your-repo to the box</em>.</p>
     </li>
   </ol>
+  <p class="shot"><img src="setup.png" width="1260" height="1000" loading="lazy" alt="The setup page on a phone, three times: the setup code, Claude's login with a button and a place to paste a code, and GitHub's login with a short code."></p>
+  <p>Another machine with Docker works the same way: <code>docker compose up -d</code> instead of the first two steps.</p>
 </section>
 
 <section class="wrap" id="trust">
@@ -154,6 +157,7 @@
     <li>Sessions run in <strong>auto mode</strong>: a classifier approves ordinary commands and stops risky ones for your approval. Never <code>bypassPermissions</code>.</li>
     <li>Settings and the instructions every session reads live in the repo and are merged in on each pull, so a change is a reviewed commit, not an edit on the box.</li>
     <li>Your own settings and notes can live in a private repo with buildbox as a submodule, so nothing about your network has to be public.</li>
+    <li>A new box can only be claimed with the setup code from its container's log. There is no default password.</li>
     <li>Revoking the GitHub CLI's authorization on GitHub cuts the box off from your repos at once.</li>
     <li>Services are published on the NAS's address only. Nothing is exposed to the internet unless you do it.</li>
   </ul>

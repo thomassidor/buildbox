@@ -175,3 +175,7 @@ footer {
 @media (prefers-reduced-motion: reduce) {
   .rel, .rel:hover { transition: none; transform: none; }
 }
+
+/* The setup page's picture */
+.shot { margin: 1.6rem 0; }
+.shot img { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 12px; }

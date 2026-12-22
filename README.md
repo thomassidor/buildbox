@@ -56,20 +56,18 @@ flowchart LR
 
 ## Setting it up
 
-You only need DSM in a browser and one terminal command. [SETUP.md](SETUP.md) has every step, starting from a new NAS.
+You need a paid Claude plan (Pro, Max, Team or Enterprise) and a machine that's always on. On a Synology NAS it all happens in the browser, in about 15 minutes. **[SETUP.md](SETUP.md) takes you through it**, with what you should see at each step and what to do when it goes wrong. In short:
 
-1. Install **Container Manager** from Package Center. In File Station, create the folder `docker/buildbox`.
-2. In Container Manager, go to **Project** → Create. Use the name `buildbox`, the path `docker/buildbox`, and paste [`compose.yaml`](compose.yaml). The container starts, clones this repo, and installs what it needs.
-3. Open a terminal in the container and log in to Claude Code and GitHub:
-   ```
-   /work/buildbox/rc.sh login
-   ```
-4. Add your repos, from the terminal or by asking a session in the buildbox folder:
-   ```
-   /work/buildbox/rc.sh clone https://github.com/you/your-repo.git
-   ```
+1. Install **Container Manager** from Package Center.
+2. In File Station, create the folder `docker/buildbox`.
+3. Copy [`compose.yaml`](https://raw.githubusercontent.com/thomassidor/buildbox/main/compose.yaml). There is nothing in it to change.
+4. In Container Manager, go to **Project** → Create. Use the name `buildbox`, the path `docker/buildbox`, and paste the file.
+5. Open `http://<NAS address>:4399`, the box's setup page. It asks for the setup code from the container's log, so nobody else can claim your box.
+6. Log in to Claude there, which also turns on Remote Control.
+7. Log in to GitHub, or skip it for now.
+8. In the Claude app, start a session on the device `buildbox` and ask it something. Then: *"Add my repo your-name/your-repo to the box."*
 
-In the Claude app, the box shows up as `buildbox`, with a folder for each repo.
+On [another machine with Docker](SETUP.md#another-machine-with-docker), steps 1 to 4 are three commands. SETUP.md also has [updating, backing up and restoring](SETUP.md#afterwards), and [the terminal way](SETUP.md#in-a-terminal-instead).
 
 ## Commands
 
@@ -79,12 +77,12 @@ In the Claude app, the box shows up as `buildbox`, with a folder for each repo.
 |---|---|
 | `rc.sh clone <git-url> [name] [branch]` | Clones a repo to `/work/<name>`, sets it up and starts its Remote Control. If the setup fails, the folder stays off the list, and running `clone` again retries the setup. |
 | `rc.sh add <repo> <name> [branch]` | Makes a git worktree `/work/<repo>-<name>` on a new branch `<name>`, with its own Remote Control. Only needed for work that needs a separate copy of the code, as one Remote Control serves many sessions. |
-| `rc.sh list` | Shows each folder and whether its Remote Control (and service) is running. |
+| `rc.sh list` | Shows each folder and its Remote Control (and service): `running`, `stopped`, or `failing` for one that keeps exiting. Says so when Claude Code isn't logged in. |
 | `rc.sh logs <folder> [lines]` | Shows the end of the folder's screen and its log lines. Start here when something doesn't come up. |
 | `rc.sh restart <folder> [remote-control]` | Restarts the folder's service. Its Remote Control keeps running. With `remote-control`, it restarts the Remote Control instead (one that's stuck, or to pick up a new Claude Code). That drops the folder's open sessions. A session can't restart its own folder's Remote Control. |
 | `rc.sh remove <folder>` | Stops the folder's Remote Control and takes it off the list. The files stay. A session can't remove its own folder. |
 | `rc.sh task` | The [task queue](#tasks). Without more, it shows its commands. |
-| `rc.sh login` | Logs in Claude Code and GitHub, skipping whatever is already logged in. Safe to run again. |
+| `rc.sh login` | What the [setup page](#the-setup-page) does, in a terminal: logs in Claude Code, turns on Remote Control and, if you like, logs in GitHub. It skips what is already done, so it's safe to run again. |
 | `rc.sh install` | Installs what the container is missing. The supervisor does this at every start: tmux, Claude Code and `gh` first (tried again every 5 minutes until they're there), then the rest in the background while the sessions already run. |
 | `rc.sh supervise` | The container's command. |
 
@@ -136,6 +134,15 @@ A task's worktree has no gitignored files, so a task can't deploy with the token
 - **You hear of it.** The session that waits for the task tells you when its rollout starts, asks for something and ends.
 - **No chains.** Only a task marked as a rollout can start by itself, a rollout can't queue another, and a task's session can't turn a task into one. After a restart of the container, an unfinished rollout shows as `stopped` and waits for you, as it may be halfway.
 
+## The setup page
+
+While Claude Code isn't logged in, the box has a page on port 4399 for the logins, so nobody needs a terminal. It opens on a new box, and again if the login ends one day. It closes once you finish, half an hour after the Claude login if nobody does, or when `rc.sh login` has done the same.
+
+- **Only for whoever can read the container's log.** Everything on it needs the setup code, which is printed there and is new each time the page opens. Without that, the first person on your network to open the page could connect the box to their own Claude account.
+- **It asks before it turns on Remote Control.** Claude Code asks this once itself, but in a window nobody sees.
+- **It's plain HTTP**, like DSM's port 5000. Someone who can listen in on your network could take over the page while it's open, so set the box up on a network you trust. Your Claude and GitHub passwords are never typed on it.
+- **`SETUP_PORT: "0"`** under `environment:` in the YAML turns it off, and another number moves it.
+
 ## How it behaves
 
 - **Restarts.** A Remote Control or service that stops is started again after 5 seconds. One that keeps stopping within a minute (an expired login, say) is retried less often, up to every 5 minutes, and `rc.log` says why. A closed window comes back within 15 seconds.
@@ -166,7 +173,7 @@ Install output goes to `state/install.log`.
 
 ### GitHub
 
-`rc.sh login` logs in the GitHub CLI (`gh`) with the scopes `repo`, `workflow`, `read:org` and `gist`, and makes it git's credential for github.com. Sessions can then push and open pull requests. Commits are authored as `Claude <noreply@anthropic.com>` unless git already has a name.
+The setup page and `rc.sh login` log in the GitHub CLI (`gh`) with the scopes `repo`, `workflow`, `read:org` and `gist`, and make it git's credential for github.com. Skipped it? Ask a session in the buildbox folder to log in to GitHub: it gives you a code to enter. Sessions can then push and open pull requests. Commits are authored as `Claude <noreply@anthropic.com>` unless git already has a name.
 
 The login doesn't expire. `gh auth status` shows it. To log in again, run `gh auth logout`, then `rc.sh login`. To cut the box off, revoke the GitHub CLI on GitHub (Settings → Applications → Authorized OAuth Apps).
 
@@ -209,7 +216,7 @@ BOX_CONFIG="$here" exec bash "$here/buildbox/rc.sh" "$@"
 
 With `BOX_CONFIG` set, your folder becomes the base folder. It holds `state/`, its Remote Control always runs, and the hourly update pulls it. A new version of buildbox reaches your box when you move the submodule to it. If the submodule has local changes, the update leaves it alone and logs that.
 
-Switching a new box over: a private repo can't be cloned before `rc.sh login`. So start with this repo's `compose.yaml`, log in, clone your repo, then replace the project's YAML with yours and build.
+Switching a new box over: a private repo can't be cloned before the box is logged in to GitHub. So start with this repo's `compose.yaml`, log in to both, clone your repo, then replace the project's YAML with yours and build.
 
 ## Maintenance
 
@@ -240,6 +247,9 @@ Switching a new box over: a private repo can't be cloned before `rc.sh login`. S
 | `BOX_HOME` | `/work/home` | the home folder |
 | `CLAUDE_BIN` | `claude` | the Claude Code command |
 | `TMUX_SESSION` | `rc` | the tmux session |
+| `SETUP_PORT` | `4399` | the setup page's port, one that `compose.yaml` publishes; `0` turns the page off |
+| `SETUP_IDLE` | `1800` | seconds the setup page stays open after the Claude login when nobody finishes it |
+| `SETUP_EVERY` | `60` | seconds between looks whether a failing Remote Control means the login has ended |
 | `CHECK_EVERY` | `15` | seconds between checks |
 | `UPDATE_EVERY` | `3600` | seconds between pulls; `0` turns them off |
 | `HEALTHY_AFTER` | `60` | seconds a run must last to count as up, not a quick exit |
@@ -268,7 +278,7 @@ By the same maker, and made to work together.
 
 ### Testing a change
 
-Run `./test.sh` (or `./test.sh clone update` for some of it). It starts `rc.sh` in a scratch folder, with a stand-in `claude` (a script that sleeps), its own tmux server and failing stand-ins for the installers. It checks the supervisor, `clone`, `add`, services, `remove`, the backoff, the task queue, rollouts, updates (a new `rc.sh` while windows run, a broken one, a submodule with local changes) and an install that fails at first. It needs tmux, git, node and flock, and takes about three minutes. Started from a session on a box, it restarts itself under `env -i`, so it can't reach the box's own tmux server or folder list. GitHub Actions runs it and shellcheck on every pull request, the tests in three parts side by side (`./test.sh 1/3` is the first).
+Run `./test.sh` (or `./test.sh clone update` for some of it). It starts `rc.sh` in a scratch folder, with a stand-in `claude` (a script that sleeps), its own tmux server and failing stand-ins for the installers. It checks the supervisor, `clone`, `add`, services, `remove`, the setup page, the backoff, the task queue, rollouts, updates (a new `rc.sh` while windows run, a broken one, a submodule with local changes) and an install that fails at first. It needs tmux, git, node and flock, and takes about three minutes. Started from a session on a box, it restarts itself under `env -i`, so it can't reach the box's own tmux server or folder list. `./test-compose.sh` installs a box for real with Docker, up to the logins; run it on a machine without a container called `buildbox`. GitHub Actions runs both and shellcheck on every pull request, the tests in three parts side by side (`./test.sh 1/3` is the first).
 
 Add a test for a change to `rc.sh`: a `test_<name>` function in `test.sh`, and its name in one of the `PARTS` at the end (the shortest one, so they stay about equally long).
 
