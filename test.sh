@@ -40,6 +40,10 @@ cat > "$T/bin/claude" <<EOF
 case "\$1" in
   auth) [ ! -e "$T/logged-out" ] ;;
   remote-control) echo "remote control in \$PWD"; [ -e "$T/fail" ] || [ -e .fail ] && exit 69; exec sleep 100000 ;;
+  --session-id|--resume)
+    printf '%s\n' "\$PWD" "\$@" >> "$T/task-args"
+    [ "\$1" = --resume ] && [ -e "$T/no-session" ] && exit 1
+    exec sleep 100000 ;;
   *) exit 0 ;;
 esac
 EOF
@@ -259,6 +263,63 @@ test_folders() {
   rc remove twin-1x2 >/dev/null 2>&1; rc remove test >/dev/null 2>&1
 }
 
+# The window of task $1.
+task_window_id() { tmux list-windows -t "=test" -F '#{window_name} #{window_id}' | awk -v w="task~$1" '$1 == w { print $2 }'; }
+
+test_task() {
+  make_repo proj ".buildbox/setup.sh=touch set-up"
+  rc clone "$T/src/proj" >/dev/null 2>&1
+  local tree="$WORK/.tasks/proj-1" dir="$STATE_DIR/tasks"
+  # shellcheck disable=SC2016  # it has to arrive as it's written
+  local details='It'"'"'s $HOME & {{rc}}; see `x`'
+  eventually "the skill is there for every session" grep -qF "$RC task list" "$BOX_HOME/.claude/skills/tasks/SKILL.md"
+  check "with nothing left to fill in" bash -c "! grep -q '{{' '$BOX_HOME/.claude/skills/tasks/SKILL.md'"
+  check "an empty queue" bash -c "bash '$RC' task list | grep -qx 'no tasks'"
+  check "add" rc task add proj 'Fix the "odd" bug & more' "$details"
+  check "add, with the details from stdin" bash -c "printf 'one\\ntwo\\n' | bash '$RC' task add proj Second - --after 1"
+  check "their lines are kept" bash -c "bash '$RC' task show 2 | grep -qx two"
+  check "a project that isn't there is refused" bash -c "! bash '$RC' task add nothing x"
+  check "a task to come after that isn't there is refused" bash -c "! bash '$RC' task add proj x --after 99"
+  check "adding starts nothing" test ! -e "$tree"
+  check "one that waits for another doesn't start" bash -c "! bash '$RC' task start 2"
+  rc task add proj Third >/dev/null; rc task next 3 >/dev/null
+  check "next puts it first" bash -c "bash '$RC' task list | head -n 1 | grep -q '^#3 '"
+  check "start" rc task start 1
+  eventually "its session gets the task" grep -qxF '# Task #1: Fix the "odd" bug & more' "$T/task-args"
+  check "and its details as they were written" grep -qxF "$details" "$T/task-args"
+  check "and what this box's sessions are told" grep -qF "$RC task done 1" "$T/task-args"
+  check "in a worktree of its own" grep -qxF "$tree" "$T/task-args"
+  check "on its own branch" test "$(git -C "$tree" branch --show-current)" = task-1-fix-the-odd-bug-more
+  check "that was set up" test -e "$tree/set-up"
+  check "it's running" bash -c "bash '$RC' task list | grep -q '^#1 *running'"
+  rc task start 1 >/dev/null 2>&1
+  check "starting it twice gives one session" test "$(window_count 'task~1')" = 1
+  check "the most at once is kept to" bash -c "! TASKS_MAX=1 bash '$RC' task start 3"
+
+  tmux kill-window -t "$(task_window_id 1)"
+  eventually "a session that's gone shows as stopped" bash -c "bash '$RC' task list | grep -q '^#1 *stopped'"
+  : > "$T/task-args"; rc task start 1 >/dev/null 2>&1
+  eventually "started again, it goes on" grep -qx -- --resume "$T/task-args"
+  tmux kill-window -t "$(task_window_id 1)"; sleep 1
+  : > "$T/task-args"; touch "$T/no-session"; rc task start 1 >/dev/null 2>&1
+  eventually "without a conversation to go on with, it begins again" grep -qx -- --session-id "$T/task-args"
+
+  git -C "$tree" clean -qfd
+  check "done" rc task "done" 1 "a note"
+  check "it's off the list" bash -c "! bash '$RC' task list | grep -q '^#1 '"
+  check "but in the whole one" bash -c "bash '$RC' task list all | grep -q '^#1 *done .*a note'"
+  check "the one after it starts" rc task start 2
+  eventually "with its own copy" test -e "$WORK/.tasks/proj-2/set-up"
+  check "cancel" rc task cancel 2
+  check "a copy with uncommitted work is kept" test -e "$WORK/.tasks/proj-2/set-up"
+  check "its session is closed" test "$(window_count 'task~2')" = 0
+  touch -d '2 hours ago' "$dir/1/status"
+  eventually "a finished task's session is closed later" grep -qx yes "$dir/1/tidied"
+  check "and it is" test "$(window_count 'task~1')" = 0
+  check "its clean copy is gone" test ! -e "$tree"
+  check "its branch isn't" git -C "$WORK/proj" rev-parse --verify task-1-fix-the-odd-bug-more
+}
+
 # A box whose Claude Code can't be installed at first (no network yet).
 test_install() {
   stop_supervisor
@@ -345,7 +406,7 @@ test_submodule() {
   read -r p f < "$T/sub"; passed=$p failed=$f
 }
 
-ALL="help harness supervise clone add service remove backoff fixes folders alerts install update submodule"
+ALL="help harness supervise clone add service remove backoff fixes folders task alerts install update submodule"
 tests=("$@")
 [ ${#tests[@]} -gt 0 ] || read -ra tests <<< "$ALL"
 for t in "${tests[@]}"; do

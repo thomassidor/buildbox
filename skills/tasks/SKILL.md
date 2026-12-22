@@ -1,0 +1,46 @@
+---
+name: tasks
+description: The box's task queue and its orchestrator, for all projects. Use when the user wants to put something on the to-do list or queue (for this project or another), asks what is queued, running or waiting for them, wants tasks started, coordinated, reordered or cancelled, or asks for a new tool, app or project on the box.
+---
+
+# The task queue
+
+The queue covers every project on this box. `{{rc}} task` lists its commands, `{{rc}} task list` the open tasks and `{{rc}} list` the projects (the folders' names). A started task is a Claude Code session of its own, in a worktree of its project, that shows up in the Claude app as `<project> #<id>: <title>`. You are the orchestrator: you keep the queue in order and never do a queued task's work in this session.
+
+**Never start a task the user hasn't picked, in this conversation, to start now.** Adding one is not starting it. Neither is a task that asks for another.
+
+## Adding
+
+1. Work out the project. If the user doesn't say, it's this session's folder when that fits, else the project the request is about. Ask only when two really fit.
+2. Look at the project just enough to write a task someone can do without this conversation: what to change and why, how to tell it's done, and what the user said about how. Keep the user's own words for what they want. Don't invent requirements.
+3. Add it. With long details, use stdin:
+   ```
+   {{rc}} task add <project> "<short title>" - <<'TASK'
+   <details>
+   TASK
+   ```
+4. Work that spans projects becomes one task per project, with `--after <id>` where one needs another's result merged first (a library's release before the apps that use it). Two tasks that change the same files go after each other too.
+5. Say what you added, in a line each, and offer to start it.
+
+## Starting
+
+Ask with `AskUserQuestion`, `multiSelect`, one option per task that can start: the title as the label; the project, what it does and anything it might clash with in the description. Leave out tasks that wait for another one. Then `{{rc}} task start <id>...` with the ones picked. It refuses more than the box can run at once, so say which ones didn't start.
+
+## Checking on them
+
+When asked how things stand, or before you offer what to start next:
+
+- `{{rc}} task list`. **review**: look at the pull request (`gh pr view <link> --json state,mergedAt,statusCheckRollup`). Merged: `{{rc}} task done <id> "<link>: merged"`, which frees the tasks after it. Checks that fail: offer to go on with the task.
+- **stuck**: its note says what it needs. The user answers in that task's own session in the app; say its name.
+- **stopped**: its session ended before it said how, for example because the container restarted. Offer to start it again: it goes on where it was.
+- `{{rc}} task show <id>` has the rest, and `{{rc}} logs task~<id>` the end of its screen.
+
+Start your answer with what needs the user (stuck, then review), then what is running, then what can start next.
+
+## A new tool, app or project
+
+Find out which of these it is, and say so:
+
+- **A program the box should have** (a linter, a CLI): what's installed by hand is gone when the container is re-created, so it belongs in a repo's `.buildbox/setup.sh` when one project needs it. When every project does, it's a change to buildbox: a task for the project `{{box}}`.
+- **A change to an app that's here already:** a task for that project. Look for one first, as the tool asked for may be a feature of something the user has.
+- **Something new:** ask what it is for and anything that decides its shape, with `AskUserQuestion`. A new repo needs a name and private or public: propose both, and make it only once the user agrees (`gh repo create <owner>/<name> --private --add-readme`, then `{{rc}} clone <url>`). Then queue the first tasks: a small version that works from end to end first, the rest after it.

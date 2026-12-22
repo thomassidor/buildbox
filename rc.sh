@@ -17,6 +17,7 @@
 #   rc.sh restart <folder> [remote-control]
 #                                         restarts a folder's service, or its Remote Control (which
 #                                         drops its sessions; not the one of the session asking)
+#   rc.sh task ...                        the task queue of all projects (`rc.sh task` shows its commands)
 #   rc.sh login                           logs Claude Code and the GitHub CLI in (what isn't already),
 #                                         has git use gh's login and sets git's name: a new box's one step
 #   rc.sh install                         installs what the container lacks: tmux, Claude Code, the
@@ -39,7 +40,7 @@ set -u
 help() { awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; }
 
 case "${1:-}" in
-  supervise|run|serve|clone|add|remove|restart|list|logs|login|install|install-extras) ;;
+  supervise|run|serve|clone|add|remove|restart|list|logs|login|install|install-extras|task|task-run) ;;
   *) help; exit 1 ;;
 esac
 
@@ -56,6 +57,8 @@ UPDATE_EVERY="${UPDATE_EVERY:-3600}"   # seconds between pulls of this repo; 0 t
 HEALTHY_AFTER="${HEALTHY_AFTER:-60}"   # seconds a run must last to count as up, not a quick exit
 ALERT_AFTER="${ALERT_AFTER:-900}"      # seconds something keeps failing before an alert goes out
 INSTALL_EVERY="${INSTALL_EVERY:-300}"  # seconds between tries to install tmux, Claude Code and gh
+TASKS_MAX="${TASKS_MAX:-3}"            # tasks whose sessions may run at the same time
+TASK_LINGER="${TASK_LINGER:-3600}"     # seconds a finished task's session stays open
 EXTRAS_TIMEOUT="${EXTRAS_TIMEOUT:-1800}" # seconds the other installs may take together
 BOX_HOME="${BOX_HOME:-$WORK/home}"
 export TERM="${TERM:-xterm-256color}"
@@ -135,20 +138,26 @@ start_service() {
 
 # A folder's window (`run`: its Remote Control) or its service's (`serve`).
 start_window() {
-  local dir="$1" what="${2:-run}" name cmd
+  local dir="$1" what="${2:-run}" name
   if [ "$what" = serve ]; then name="$(serve_window "$dir")"; else name="$(window "$dir")"; fi
   if [ ! -d "$dir" ]; then not_started "$name" "$dir is missing (rc.sh remove $(window "$dir") takes it off the list)"; return 1; fi
   [ "$what" = run ] && trust "$dir"
+  open_window "$name" "$what" "$dir" || { not_started "$name" "tmux couldn't open its window"; return 1; }
+  log "$name: started in $dir"
+}
+
+# open_window <name> <what> <argument>: a window with that name, running `rc.sh <what> <argument>`.
+open_window() {
+  local cmd
   # A tmux window gets the tmux server's environment, not ours, so the settings go along.
   printf -v cmd '%q ' env "HOME=$HOME" "WORK=$WORK" "STATE=$STATE" "BOX_HOME=$BOX_HOME" "BOX_CONFIG=$CONFIG" \
-    "CLAUDE_BIN=$CLAUDE_BIN" "TMUX_SESSION=$TMUX_SESSION" "HEALTHY_AFTER=$HEALTHY_AFTER" bash "$BOX/rc.sh" "$what" "$dir"
+    "CLAUDE_BIN=$CLAUDE_BIN" "TMUX_SESSION=$TMUX_SESSION" "HEALTHY_AFTER=$HEALTHY_AFTER" bash "$BOX/rc.sh" "$2" "$3"
   # `=` and `:` name the session exactly: a bare name can also mean a window called that.
   if tmux has-session -t "=$TMUX_SESSION" 2>/dev/null; then
-    tmux new-window -d -t "=$TMUX_SESSION:" -n "$name" "$cmd"
+    tmux new-window -d -t "=$TMUX_SESSION:" -n "$1" "$cmd"
   else
-    tmux new-session -d -s "$TMUX_SESSION" -n "$name" "$cmd"
-  fi || { not_started "$name" "tmux couldn't open its window"; return 1; }
-  log "$name: started in $dir"
+    tmux new-session -d -s "$TMUX_SESSION" -n "$1" "$cmd"
+  fi
 }
 
 # A window that can't be opened is tried again at every check: logged once, and counted twice, which
@@ -338,6 +347,31 @@ apply_instructions() {
     log "instructions: $HOME/.claude/CLAUDE.md updated from $src"
 }
 
+# skills/<name>/SKILL.md, here and in the settings folder, copied to the box's ~/.claude/skills, so
+# every session has them.
+apply_skills() {
+  local src dst text
+  for src in "$BOX"/skills/*/SKILL.md "$CONFIG"/skills/*/SKILL.md; do
+    [ -f "$src" ] || continue
+    dst="$HOME/.claude/skills/$(basename "$(dirname "$src")")/SKILL.md"
+    text="$(fill "$(<"$src")")"
+    [ "$text" = "$(cat "$dst" 2>/dev/null)" ] && continue
+    mkdir -p "$(dirname "$dst")" && printf '%s\n' "$text" > "$dst" && log "skills: $dst updated from $src"
+  done
+}
+
+# The rc.sh to call on this box: the settings folder's, if it has one.
+entry() { if [ -f "$CONFIG/rc.sh" ]; then echo "$CONFIG/rc.sh"; else echo "$BOX/rc.sh"; fi; }
+
+# fill <text> [task id]: the text with {{rc}} as this box's rc.sh, {{box}} as the name of the project
+# with its code, and {{id}} as the id.
+fill() {
+  local text="$1" rc="{{rc}}" box="{{box}}" id="{{id}}" rcsh name
+  rcsh="$(entry)" name="$(basename "$BOX")"
+  text="${text//"$rc"/$rcsh}"; text="${text//"$box"/$name}"
+  printf '%s\n' "${text//"$id"/${2:-}}"
+}
+
 # claude-settings.json here, then the settings folder's, merged into the box's ~/.claude/settings.json
 # (objects merged, lists joined, the rest of that file kept), written only when it changes. New
 # sessions read it.
@@ -401,6 +435,7 @@ update() {
   # Each does nothing when nothing changed.
   apply_settings
   apply_instructions
+  apply_skills
   # Compared with the rc.sh this supervisor runs, not the one before the pull: the submodule can also
   # have been moved here, by a session. Uncommitted changes to it are never run.
   if [ "$ok" = 1 ] && [ "$(rc_sums)" != "$RUNNING_SUMS" ]; then
@@ -538,6 +573,284 @@ login() {
   echo "== done"
 }
 
+# Tasks: a queue for every project, one folder a task in state/tasks/<id>, one file a field (status,
+# project, title, details, after, base, session, note ...). A task only starts when someone runs
+# `task start`; then it is a Claude Code session of its own, in a worktree of its project
+# (/work/.tasks/<project>-<id>, on a branch task-<id>-...), in the window task~<id>, and with Remote
+# Control, so it's in the Claude app like any other. The session says itself how it ended.
+TASKS="$STATE/tasks"
+TASK_TREES="$WORK/.tasks"
+
+task_help() {
+  cat <<'EOF'
+rc.sh task add <project> <title> [details | -] [--after <id>[,<id>]] [--base <branch>]
+                              puts a task in the queue (-: the details come from stdin; --after: it can't
+                              start before those are done; --base: start from this branch, not the one the
+                              project's folder is on)
+rc.sh task list [all]         the open tasks, in the queue's order (all: the finished ones too)
+rc.sh task show <id>          everything about one
+rc.sh task edit <id> <title> [details | -] [--after ...] [--base ...]
+rc.sh task next <id>          to the front of the queue
+rc.sh task start <id>...      starts it as a Claude Code session of its own (or goes on with it)
+rc.sh task review <id> [note] its work waits for a review (a pull request)
+rc.sh task stuck <id> [note]  it needs an answer
+rc.sh task done <id> [note]   it's finished
+rc.sh task cancel <id>        stops it; a copy with work that isn't committed is kept
+EOF
+}
+
+# task_get <id> <field>, task_set <id> <field> <value>
+task_get() { [ -f "$TASKS/$1/$2" ] && printf '%s' "$(<"$TASKS/$1/$2")"; }
+task_set() { printf '%s\n' "$3" > "$TASKS/$1/$2.tmp" && mv "$TASKS/$1/$2.tmp" "$TASKS/$1/$2"; }
+task_there() { [[ "${1:-}" =~ ^[0-9]+$ ]] && [ -d "$TASKS/$1" ] || die "no task '${1:-}' (rc.sh task list all)"; }
+task_window() { echo "task~$1"; }
+task_dir() { echo "$TASK_TREES/$(task_get "$1" project)-$1"; }
+task_session_name() { echo "$(task_get "$1" project) #$1: $(task_get "$1" title)"; }
+
+# Its status, or `stopped`: it was running, and its session is gone (a restarted container, /exit).
+task_state() {
+  local status; status="$(task_get "$1" status)"
+  if [ "$status" = running ] && ! has_window "$(task_window "$1")"; then echo stopped; else echo "$status"; fi
+}
+
+task_status() {
+  task_set "$1" note "$3"; task_set "$1" tidied no; task_set "$1" status "$2"
+  case "$2" in done|cancelled|review) task_set "$1" ended "$(date '+%F %H:%M')" ;; esac
+  log "$(task_window "$1"): $2${3:+: ${3%%$'\n'*}}"
+}
+
+# A project's folder: one in /work, or this repo by its name (with a settings folder it's a submodule).
+project_dir() {
+  local dir="$WORK/$1"
+  [ "$1" = "$(basename "$CONFIG")" ] && dir="$CONFIG"
+  [ ! -d "$dir" ] && [ "$1" = "$(basename "$BOX")" ] && dir="$BOX"
+  git -C "$dir" rev-parse --git-dir >/dev/null 2>&1 && echo "$dir"
+}
+
+# The ids, in the queue's order.
+task_ids() {
+  local dir id
+  for dir in "$TASKS"/*/; do
+    [ -f "${dir}status" ] || continue
+    id="$(basename "$dir")"; echo "$(task_get "$id" order) $id"
+  done | sort -n -k1,1 -k2,2 | cut -d' ' -f2
+}
+
+# The tasks it comes after that aren't done yet, as " #3 #4".
+task_waits_for() {
+  local dep
+  for dep in $(task_get "$1" after); do [ "$(task_get "$dep" status)" = "done" ] || printf ' #%s' "$dep"; done
+}
+
+# Splits what add and edit get into opt_after, opt_base and rest (the caller's locals).
+task_options() {
+  opt_after="" opt_base="" rest=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --after) opt_after="${2:?--after needs an id}"; opt_after="${opt_after//[#,]/ }"; shift 2 ;;
+      --base) opt_base="${2:?--base needs a branch}"; shift 2 ;;
+      --*) die "unknown option $1" ;;
+      *) rest+=("$1"); shift ;;
+    esac
+  done
+  local dep
+  for dep in $opt_after; do task_there "$dep"; done
+  [ ${#rest[@]} -le 3 ] || die "too many arguments: put the title and the details in quotes"
+}
+
+task_add() {
+  local opt_after opt_base rest project title details id
+  task_options "$@"
+  project="${rest[0]:?usage: rc.sh task add <project> <title> [details | -]}"
+  title="${rest[1]:?usage: rc.sh task add <project> <title> [details | -]}" details="${rest[2]:-}"
+  plain "$project"
+  project_dir "$project" >/dev/null || die "no project '$project' in $WORK (rc.sh clone it first)"
+  [ "$details" = - ] && details="$(cat)"
+  # The lock is held until this shell ends, so two tasks added at once don't get one id.
+  exec 8>"$STATE/tasks.lock"; flock 8
+  id="$(find "$TASKS" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | grep -xE '[0-9]+' | sort -n | tail -n 1)"
+  id=$((${id:-0} + 1))
+  mkdir "$TASKS/$id" || exit 1
+  task_set "$id" project "$project"; task_set "$id" title "${title//$'\n'/ }"; task_set "$id" details "$details"
+  task_set "$id" order "$id"; task_set "$id" after "$opt_after"; task_set "$id" base "$opt_base"
+  task_set "$id" created "$(date '+%F %H:%M')"
+  task_set "$id" status queued
+  echo "#$id queued for $project: $title"
+}
+
+task_edit() {
+  local id="$1" opt_after opt_base rest; shift
+  task_options "$@"
+  [ -n "${rest[0]:-}" ] || die "usage: rc.sh task edit <id> <title> [details | -] [--after ...] [--base ...]"
+  task_set "$id" title "${rest[0]//$'\n'/ }"
+  case "${rest[1]:-}" in "") ;; -) task_set "$id" details "$(cat)" ;; *) task_set "$id" details "${rest[1]}" ;; esac
+  [ -z "$opt_after" ] || task_set "$id" after "$opt_after"
+  [ -z "$opt_base" ] || task_set "$id" base "$opt_base"
+  echo "#$id changed"
+}
+
+task_list() {
+  local id state note after n=0
+  for id in $(task_ids); do
+    state="$(task_state "$id")"
+    [ "${1:-}" != all ] && case "$state" in done|cancelled) continue ;; esac
+    n=$((n + 1)) note="$(task_get "$id" note)" after="$(task_waits_for "$id")"
+    printf '#%-4s %-9s %-24s %s%s%s\n' "$id" "$state" "$(task_get "$id" project)" "$(task_get "$id" title)" \
+      "${after:+ (after${after})}" "${note:+ | ${note%%$'\n'*}}"
+  done
+  [ "$n" -gt 0 ] || echo "no tasks"
+}
+
+task_show() {
+  local id="$1" f value
+  echo "#$id $(task_get "$id" title)"
+  echo "status: $(task_state "$id")"
+  for f in project after base branch created started ended note; do
+    value="$(task_get "$id" "$f")"; [ -n "$value" ] && echo "$f: $value"
+  done
+  [ -d "$(task_dir "$id")" ] && echo "folder: $(task_dir "$id")"
+  printf '\n%s\n' "$(task_get "$id" details)"
+}
+
+# Its worktree, from the newest commit on origin of the branch its project's folder is on (as `add`
+# does), or of the default branch when that one isn't on origin.
+task_tree() {
+  local id="$1" src="$2" dir base branch slug
+  dir="$(task_dir "$id")" base="$(task_get "$id" base)"
+  [ -d "$dir" ] && return 0
+  if [ -z "$base" ]; then
+    base="$(git -C "$src" symbolic-ref -q --short HEAD)"
+    if [ -z "$base" ] || ! git -C "$src" ls-remote --exit-code --heads origin "$base" >/dev/null 2>&1; then
+      base="$(git -C "$src" ls-remote --symref origin HEAD 2>/dev/null | sed -n 's#^ref: refs/heads/\(.*\)\tHEAD$#\1#p')"
+    fi
+    [ -n "$base" ] || die "#$id: can't tell which branch of $src to start from (--base)"
+  fi
+  branch="$(task_get "$id" branch)"
+  if [ -z "$branch" ]; then
+    slug="$(task_get "$id" title | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' - | cut -c1-40)"
+    slug="${slug#-}"; branch="task-$id-${slug:-work}"; branch="${branch%-}"
+  fi
+  git -C "$src" fetch -q origin "+refs/heads/$base:refs/remotes/origin/$base" || die "#$id: fetching $base of $src failed"
+  mkdir -p "$TASK_TREES"
+  git -C "$src" worktree add -q --no-track -b "$branch" "$dir" "origin/$base" 2>/dev/null ||
+    git -C "$src" worktree add -q "$dir" "$branch" || die "#$id: making its worktree failed"
+  task_set "$id" base "$base"; task_set "$id" branch "$branch"
+}
+
+task_start() {
+  local id="$1" src waits other running=0
+  if has_window "$(task_window "$id")"; then
+    task_status "$id" running ""; echo "#$id is already open in the Claude app"; return 0
+  fi
+  case "$(task_get "$id" status)" in done|cancelled) die "#$id is $(task_get "$id" status)" ;; esac
+  waits="$(task_waits_for "$id")"; [ -z "$waits" ] || die "#$id has to wait for$waits"
+  for other in $(task_ids); do [ "$(task_state "$other")" = running ] && running=$((running + 1)); done
+  [ "$running" -lt "$TASKS_MAX" ] || die "#$id: $running tasks run already, the most at once (TASKS_MAX)"
+  logged_in || die "Claude Code isn't logged in (rc.sh login)"
+  src="$(project_dir "$(task_get "$id" project)")" || die "#$id: no project '$(task_get "$id" project)' in $WORK"
+  task_tree "$id" "$src"
+  trust "$(task_dir "$id")"
+  [ -f "$TASKS/$id/session" ] || task_set "$id" session "$(cat /proc/sys/kernel/random/uuid)"
+  task_set "$id" started "$(date '+%F %H:%M')"
+  open_window "$(task_window "$id")" task-run "$id" 8>&- || die "#$id: tmux couldn't open its window"
+  task_status "$id" running ""
+  echo "#$id started from $(task_get "$id" base), in the Claude app as '$(task_session_name "$id")'"
+}
+
+# What runs in a task's window: its project's setup the first time, then its session. Started again,
+# the session goes on where it was. When it ends, so does the window.
+task_run() {
+  local id="$1" dir prompt rcsh extra="" began
+  dir="$(task_dir "$id")" rcsh="$(entry)"; cd "$dir" || exit 1
+  if [ -e "$TASKS/$id/began" ]; then
+    began=$SECONDS
+    "$CLAUDE_BIN" --resume "$(task_get "$id" session)" --remote-control "$(task_session_name "$id")" \
+      "Task #$id was started again. Go on where you left off; '$rcsh task show $id' has the task as it is now."
+    # Gone at once: there was no such conversation (it ended before its first turn), so a new one.
+    if [ $((SECONDS - began)) -ge 20 ]; then log "$(task_window "$id"): its session ended"; return 0; fi
+    task_set "$id" session "$(cat /proc/sys/kernel/random/uuid)"
+  else
+    (setup "$dir") || extra="Setting up this folder failed (its .buildbox/setup.sh or npm): see what's missing first."
+  fi
+  touch "$TASKS/$id/began"
+  prompt="$(cat "$BOX/claude-task.md"; [ "$CONFIG" = "$BOX" ] || cat "$CONFIG/claude-task.md" 2>/dev/null)"
+  prompt="$(fill "$prompt" "$id")
+
+# Task #$id: $(task_get "$id" title)
+
+Project: $(task_get "$id" project). Folder: $dir. Branch: $(task_get "$id" branch), from origin/$(task_get "$id" base), which is also where a pull request goes.
+${extra:+$extra
+}
+$(task_get "$id" details)"
+  "$CLAUDE_BIN" --session-id "$(task_get "$id" session)" --remote-control "$(task_session_name "$id")" "$prompt"
+  log "$(task_window "$id"): its session ended"
+}
+
+# Takes a task's worktree away when nothing in it would be lost: git refuses one with changes, and its
+# branch stays. Git never takes one with submodules away by itself, so for those it's checked here.
+task_drop_tree() {
+  local dir src; dir="$(task_dir "$1")"
+  [ -d "$dir" ] || return 0
+  src="$(project_dir "$(task_get "$1" project)")" || return 1
+  git -C "$src" worktree remove "$dir" 2>/dev/null && return 0
+  # shellcheck disable=SC2016  # each submodule's own shell expands it
+  [ -f "$dir/.gitmodules" ] && [ -z "$(git -C "$dir" status --porcelain 2>&1)" ] &&
+    git -C "$dir" submodule --quiet foreach --recursive \
+      'test -z "$(git status --porcelain)" && test -z "$(git log --oneline HEAD --branches --not --remotes)"' >/dev/null 2>&1 &&
+    git -C "$src" worktree remove --force "$dir" 2>/dev/null
+}
+
+# The supervisor's: a finished task's session is closed after TASK_LINGER seconds (time to ask it
+# something), and its worktree taken away. One in review keeps its worktree, to go on with.
+tidy_tasks() {
+  local dir id status now
+  now="$(date +%s)"
+  for dir in "$TASKS"/*/; do
+    [ -f "${dir}status" ] || continue
+    status="$(<"${dir}status")"
+    case "$status" in done|cancelled|review) ;; *) continue ;; esac
+    id="$(basename "$dir")"
+    [ "$(task_get "$id" tidied)" != yes ] && [ $((now - $(stat -c %Y "${dir}status"))) -ge "$TASK_LINGER" ] || continue
+    stop_window "$(task_window "$id")"
+    [ "$status" = review ] || task_drop_tree "$id" ||
+      log "$(task_window "$id"): $(task_dir "$id") kept: it has work that isn't committed or pushed"
+    task_set "$id" tidied yes
+  done
+}
+
+task_cancel() {
+  own_window "$(task_window "$1")" && die "#$1 is this session; cancel it from another one"
+  stop_window "$(task_window "$1")"
+  task_status "$1" cancelled ""
+  if task_drop_tree "$1"; then echo "#$1 cancelled"
+  else echo "#$1 cancelled; $(task_dir "$1") is kept, as it has work that isn't committed or pushed"; fi
+}
+
+task_command() {
+  local what="${1:-}" id failed=0
+  [ $# -gt 0 ] && shift
+  mkdir -p "$TASKS"
+  case "$what" in
+    add) task_add "$@"; return ;;
+    list) task_list "$@"; return ;;
+    show|edit|next|start|review|stuck|done|cancel) ;;
+    *) task_help; exit 1 ;;
+  esac
+  id="${1:-}"; id="${id#\#}"; task_there "$id"
+  case "$what" in
+    show) task_show "$id" ;;
+    edit) task_edit "$id" "${@:2}" ;;
+    next) task_set "$id" order "$(($(task_get "$(task_ids | head -n 1)" order) - 1))"; echo "#$id is first" ;;
+    start)
+      # Locked, so a task never gets two sessions.
+      exec 8>"$STATE/tasks.lock"; flock 8
+      for id in "$@"; do id="${id#\#}"; (task_there "$id"; task_start "$id") || failed=1; done
+      return "$failed" ;;
+    review|stuck|done) task_status "$id" "$what" "${*:2}"; echo "#$id: $what" ;;
+    cancel) task_cancel "$id" ;;
+  esac
+}
+
 # A folder name: no slashes, no leading dot, nothing a shell or tmux would trip on.
 plain() { [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "'$1': letters, digits, . _ - only"; }
 
@@ -573,17 +886,24 @@ case "${1:-}" in
     logged_in || log "Claude Code isn't logged in; run rc.sh login in a terminal"
     apply_settings
     apply_instructions
+    apply_skills
     last_update=-$UPDATE_EVERY
     while true; do
       if [ "$UPDATE_EVERY" -gt 0 ] && [ $((SECONDS - last_update)) -ge "$UPDATE_EVERY" ]; then
         last_update=$SECONDS; update
       fi
-      keep_installing; ensure; check_alerts; trim_log
+      keep_installing; ensure; tidy_tasks; check_alerts; trim_log
       sleep "$CHECK_EVERY" & wait $!
     done
     ;;
   install)
     install_missing
+    ;;
+  task)
+    task_command "${@:2}"
+    ;;
+  task-run)
+    task_run "${2:?usage: rc.sh task-run <id>}"
     ;;
   install-extras)
     install_extras

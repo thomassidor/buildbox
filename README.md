@@ -50,6 +50,7 @@ flowchart LR
 - **Logins survive.** The home folder is on the NAS volume, so logins to Claude Code, GitHub and other tools are kept when the container is re-created.
 - **Repos set themselves up.** A cloned repo runs its own `.buildbox/setup.sh`, or `npm ci` for a Node project.
 - **Services.** A repo with `.buildbox/serve.sh` is also kept running as a web app on the home network.
+- **A task queue.** Tell any session what should be done in which project. Start the tasks you pick, and each one runs as a session of its own.
 - **Phone first.** Sessions start in auto mode, ask questions as choices you tap, and can send files (renders, reports) to the app.
 - **Careful by default.** Sessions use auto mode, never `bypassPermissions`. Services are only reachable on the home network. Revoking the GitHub CLI's access on GitHub cuts the box off.
 
@@ -82,6 +83,7 @@ In the Claude app, the box shows up as `buildbox`, with a folder for each repo.
 | `rc.sh logs <folder> [lines]` | Shows the end of the folder's screen and its log lines. Start here when something doesn't come up. |
 | `rc.sh restart <folder> [remote-control]` | Restarts the folder's service. Its Remote Control keeps running. With `remote-control`, it restarts the Remote Control instead (one that's stuck, or to pick up a new Claude Code). That drops the folder's open sessions. A session can't restart its own folder's Remote Control. |
 | `rc.sh remove <folder>` | Stops the folder's Remote Control and takes it off the list. The files stay. A session can't remove its own folder. |
+| `rc.sh task` | The [task queue](#tasks). Without more, it shows its commands. |
 | `rc.sh login` | Logs in Claude Code and GitHub, skipping whatever is already logged in. Safe to run again. |
 | `rc.sh install` | Installs what the container is missing. The supervisor does this at every start: tmux, Claude Code and `gh` first (tried again every 5 minutes until they're there), then the rest in the background while the sessions already run. |
 | `rc.sh supervise` | The container's command. |
@@ -95,6 +97,26 @@ A repo needs nothing special. Two optional files change what the box does with i
 
 Each repo keeps its own `CLAUDE.md` for its sessions.
 
+## Tasks
+
+One queue for every project on the box. You use it by talking to a session in any folder, from the Claude app:
+
+- *"Put on the list for web-app: the sign-up page is slow on a phone."* The session writes a task that someone can do without having been there, and adds it.
+- *"What's on the list?"* You get what needs you first, then what runs, then what can start.
+- *"Start the first two."* Each becomes a Claude Code session of its own, called `web-app #12: …` in the app, where you can follow it, answer it or stop it.
+- *"I need a tool that…"* The session works out whether that is a program for the box, a change to an app you have, or something new, and queues the work.
+
+How it works:
+
+- **Nothing starts by itself.** A task runs when you pick it, never because it's in the queue. A task can add others, not start them.
+- **Its own copy.** A task gets a worktree in `/work/.tasks/<project>-<id>`, on a new branch from the newest commit of the branch the project's folder is on (or `--base <branch>`). It's set up like a cloned repo.
+- **It ends with a pull request.** The session tests its work, opens a pull request and marks the task `review`, or `stuck` when it needs an answer. It doesn't merge or deploy.
+- **Order.** `--after <id>` holds a task back until another is done. At most 3 run at once (`TASKS_MAX`).
+- **After a restart** of the container, a task that was running shows as `stopped`. Starting it again goes on with the same conversation.
+- **Tidying up.** An hour after a task is done or in review, its session closes. A finished task's worktree goes too, unless it has work that isn't committed or pushed. Its branch stays.
+
+The queue is in `state/tasks/`, a folder per task. What sessions know about it is in `skills/tasks/SKILL.md`, and what a task's session is told is in `claude-task.md`.
+
 ## How it behaves
 
 - **Restarts.** A Remote Control or service that stops is started again after 5 seconds. One that keeps stopping within a minute (an expired login, say) is retried less often, up to every 5 minutes, and `rc.log` says why. A closed window comes back within 15 seconds.
@@ -106,10 +128,12 @@ Each repo keeps its own `CLAUDE.md` for its sessions.
 
 ### Settings for every session
 
-Two files in this repo are applied to the box at every start and after every pull:
+These files in this repo are applied to the box at every start and after every pull:
 
 - **`claude-settings.json`** is merged into `~/.claude/settings.json`. It starts sessions in **auto mode**: ordinary commands run, risky ones stop for your approval. The box holds a GitHub login, so it never uses `bypassPermissions`. It also sets `CLAUDE_CODE_BRIEF_UPLOAD=1`, an undocumented setting that lets sessions send files to the app. Without it, every file send fails ([claude-code#97301](https://github.com/anthropics/claude-code/issues/97301)). A Claude Code update may break it, and it can go once that issue is fixed.
 - **`claude-user.md`** is copied to `~/.claude/CLAUDE.md`, the instructions every session reads. It has sessions ask questions as tappable choices, with everything needed to answer inside the dialog. Edit the file in the repo, because a change made only to the copy is overwritten.
+
+- **`skills/<name>/SKILL.md`** is copied to `~/.claude/skills`, so every session has the skill. `tasks` runs the queue.
 
 Open sessions pick up changes when they restart.
 
@@ -148,6 +172,8 @@ buildbox-private/          your repo, at /work/buildbox-private
   buildbox/                this repo, as a submodule pinned to a commit
   claude-settings.json     merged over this repo's
   claude-user.md           used instead of this repo's
+  claude-task.md           told to every task's session, after this repo's (say, when it may merge)
+  skills/<name>/SKILL.md   skills of your own, for every session
   compose.yaml             the container, starting your rc.sh
   CLAUDE.md, README.md     your notes
   state/                   gitignored: folder list and logs
@@ -183,6 +209,7 @@ Switching a new box over: a private repo can't be cloned before `rc.sh login`. S
 | `/work/buildbox` | this repo, the base folder. Its Remote Control always runs. Its `state/` holds the folder list and logs. |
 | `/work/<repo>` | a repo added with `rc.sh clone` |
 | `/work/<repo>-<name>` | a worktree added with `rc.sh add` |
+| `/work/.tasks/<repo>-<id>` | a task's worktree |
 
 ### Environment variables
 
@@ -198,6 +225,8 @@ Switching a new box over: a private repo can't be cloned before `rc.sh login`. S
 | `UPDATE_EVERY` | `3600` | seconds between pulls; `0` turns them off |
 | `HEALTHY_AFTER` | `60` | seconds a run must last to count as up, not a quick exit |
 | `ALERT_AFTER` | `900` | seconds something keeps failing before an alert goes out |
+| `TASKS_MAX` | `3` | tasks that may run at the same time |
+| `TASK_LINGER` | `3600` | seconds a finished task's session stays open |
 | `INSTALL_EVERY` | `300` | seconds between tries to install tmux, Claude Code and `gh` |
 | `EXTRAS_TIMEOUT` | `1800` | seconds the other installs may take together |
 
@@ -216,7 +245,7 @@ By the same maker, and made to work together.
 
 ### Testing a change
 
-Run `./test.sh` (or `./test.sh clone update` for some of it). It starts `rc.sh` in a scratch folder, with a stand-in `claude` (a script that sleeps), its own tmux server and failing stand-ins for the installers. It checks the supervisor, `clone`, `add`, services, `remove`, the backoff, updates (a new `rc.sh` while windows run, a broken one, a submodule with local changes) and an install that fails at first. It needs tmux, git, node and flock, and takes about two minutes. Started from a session on a box, it restarts itself under `env -i`, so it can't reach the box's own tmux server or folder list. GitHub Actions runs it and shellcheck on every pull request.
+Run `./test.sh` (or `./test.sh clone update` for some of it). It starts `rc.sh` in a scratch folder, with a stand-in `claude` (a script that sleeps), its own tmux server and failing stand-ins for the installers. It checks the supervisor, `clone`, `add`, services, `remove`, the backoff, the task queue, updates (a new `rc.sh` while windows run, a broken one, a submodule with local changes) and an install that fails at first. It needs tmux, git, node and flock, and takes about two minutes. Started from a session on a box, it restarts itself under `env -i`, so it can't reach the box's own tmux server or folder list. GitHub Actions runs it and shellcheck on every pull request.
 
 Add a test for a change to `rc.sh`: a `test_<name>` function in `test.sh`, and its name in `ALL`.
 

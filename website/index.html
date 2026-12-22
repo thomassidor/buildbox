@@ -90,6 +90,10 @@
       <p>A repo with <code>.buildbox/serve.sh</code> is also kept running as a web app, on a port in 4300-4399 that the container publishes on the NAS's address: a small internal tool, reachable from any device at home.</p>
     </article>
     <article>
+      <h3>A task queue</h3>
+      <p>Tell any session what should be done in which project, and it goes on one queue. Start the tasks you pick: each runs as a session of its own, in its own copy of the repo, and ends with a pull request.</p>
+    </article>
+    <article>
       <h3>Phone first</h3>
       <p>Sessions start in auto mode, ask their questions as tappable choices instead of lists to type out, and can send files (renders, reports) straight to the app.</p>
     </article>
@@ -112,6 +116,8 @@
     <dd>Restart a folder's service, leaving its Remote Control alone. With <code>remote-control</code>, restart the Remote Control instead (its open sessions drop).</dd>
     <dt><code>rc.sh remove &lt;folder&gt;</code></dt>
     <dd>Stop its Remote Control and take it off the list. The folder stays.</dd>
+    <dt><code>rc.sh task</code></dt>
+    <dd>The task queue: add, list, start and finish tasks for any project. The sessions use it for you.</dd>
     <dt><code>rc.sh login</code></dt>
     <dd>Log in Claude Code and the GitHub CLI, whichever is missing. The one step a new box needs in a terminal.</dd>
     <dt><code>rc.sh install</code></dt>
