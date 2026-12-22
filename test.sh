@@ -694,6 +694,7 @@ test_install() {
 }
 
 # A new box: nobody is logged in, so the setup page opens. ask <path> [json] is a browser with a cookie jar.
+# shellcheck disable=SC2317,SC2329  # its helpers are called through check and eventually
 test_setup() {
   stop_supervisor
   local port code
