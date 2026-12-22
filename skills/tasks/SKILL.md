@@ -27,6 +27,16 @@ The queue covers every project on this box. `{{rc}} task` lists its commands, `{
 
 Ask with `AskUserQuestion`, `multiSelect`, one option per task that can start: the title as the label; the project, what it does and anything it might clash with in the description. Leave out tasks that wait for another one. Then `{{rc}} task start <id>...` with the ones picked. It refuses more than the box can run at once, so say which ones didn't start.
 
+Then wait for the ones that did, so that you hear how they end and the user doesn't have to tell you: run `{{rc}} task wait <id>...` with Bash, `run_in_background: true` and `timeout: 7200000` (without it, Claude Code stops the command after 30 minutes). It exits when one of them ends or needs something, which wakes you. Go on with whatever the user asks meanwhile, and don't check on the tasks in a loop.
+
+When it exits, read its output:
+
+- **A task's line** has its state and its note. Tell the user in a line or two what came of it and what to do next, by its state (*Checking on them*, below). When it's done, say which tasks can start now that it is, and offer them; never start one by yourself.
+- **"nothing new"**: its time is up. Say nothing to the user.
+- **"to wait for the rest:"** is the command for the tasks that haven't ended. Run it, the same way. `--told` in it is for a stuck task: the user answers in that task's session, it goes on, and you hear how it ends.
+
+When you start more tasks while a wait runs, give those a wait of their own. A wait ends with your session: when you go on with a conversation and tasks you started are still running without one, start it again.
+
 ## Checking on them
 
 When asked how things stand, or before you offer what to start next:

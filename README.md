@@ -111,6 +111,7 @@ How it works:
 - **Nothing starts by itself.** A task runs when you pick it, never because it's in the queue. A task can add others, not start them.
 - **Its own copy.** A task gets a worktree in `/work/.tasks/<project>-<id>`, on a new branch from the newest commit of the branch the project's folder is on (or `--base <branch>`). It's set up like a cloned repo.
 - **It ends with a pull request.** The session tests its work, opens a pull request and marks the task `review`, or `stuck` when it needs an answer. It doesn't merge or deploy.
+- **You hear how it ends.** The session that started a task waits for it in the background, and tells you when it's in review, done, stuck or stopped, with its note and what to do next. (It runs `rc.sh task wait`, which ends when one of the tasks does, or after almost 2 hours, the most Claude Code gives a background command there; the session then starts it again.) If that session is gone, ask any other one how things stand.
 - **Order.** `--after <id>` holds a task back until another is done. At most 3 run at once (`TASKS_MAX`).
 - **Model and effort.** Name them when you add a task (*"… with Opus, effort high"*) and its session runs with them, also when it's started again: `--model <model>` (an alias such as `opus`, or a full name such as `claude-opus-5-6`) and `--effort <level>` (`low`, `medium`, `high`, `xhigh` or `max`). Without them a task gets Claude Code's defaults. `rc.sh task edit` changes them; for a session that's running, that counts from its next start.
 - **After a restart** of the container, a task that was running shows as `stopped`. Starting it again goes on with the same conversation.
@@ -228,6 +229,7 @@ Switching a new box over: a private repo can't be cloned before `rc.sh login`. S
 | `ALERT_AFTER` | `900` | seconds something keeps failing before an alert goes out |
 | `TASKS_MAX` | `3` | tasks that may run at the same time |
 | `TASK_LINGER` | `3600` | seconds a finished task's session stays open |
+| `TASK_WAIT` | `7000` | seconds `rc.sh task wait` waits before it ends by itself |
 | `INSTALL_EVERY` | `300` | seconds between tries to install tmux, Claude Code and `gh` |
 | `EXTRAS_TIMEOUT` | `1800` | seconds the other installs may take together |
 

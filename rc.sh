@@ -59,6 +59,8 @@ ALERT_AFTER="${ALERT_AFTER:-900}"      # seconds something keeps failing before 
 INSTALL_EVERY="${INSTALL_EVERY:-300}"  # seconds between tries to install tmux, Claude Code and gh
 TASKS_MAX="${TASKS_MAX:-3}"            # tasks whose sessions may run at the same time
 TASK_LINGER="${TASK_LINGER:-3600}"     # seconds a finished task's session stays open
+TASK_WAIT="${TASK_WAIT:-7000}"         # seconds `task wait` waits: just under the 2 hours that Claude Code
+                                       # gives a background command in a Remote Control session, at most
 EXTRAS_TIMEOUT="${EXTRAS_TIMEOUT:-1800}" # seconds the other installs may take together
 BOX_HOME="${BOX_HOME:-$WORK/home}"
 export TERM="${TERM:-xterm-256color}"
@@ -598,6 +600,11 @@ rc.sh task review <id> [note] its work waits for a review (a pull request)
 rc.sh task stuck <id> [note]  it needs an answer
 rc.sh task done <id> [note]   it's finished
 rc.sh task cancel <id>        stops it; a copy with work that isn't committed is kept
+rc.sh task wait <id>... [--told <id>[,<id>]]
+                              waits until one of them no longer runs (review, stuck, done, cancelled, or
+                              stopped: its session is gone) and prints how it ended, at once when it has
+                              already; ends by itself after almost 2 hours (TASK_WAIT); --told: waits for
+                              this one too, but if it's stuck now, only for what comes after that
 EOF
 }
 
@@ -704,14 +711,19 @@ task_edit() {
   echo "#$id changed"
 }
 
+# task_line <id> <state>: a task in one line.
+task_line() {
+  local note after; note="$(task_get "$1" note)" after="$(task_waits_for "$1")"
+  printf '#%-4s %-9s %-24s %s%s%s\n' "$1" "$2" "$(task_get "$1" project)" "$(task_get "$1" title)" \
+    "${after:+ (after${after})}" "${note:+ | ${note%%$'\n'*}}"
+}
+
 task_list() {
-  local id state note after n=0
+  local id state n=0
   for id in $(task_ids); do
     state="$(task_state "$id")"
     [ "${1:-}" != all ] && case "$state" in done|cancelled) continue ;; esac
-    n=$((n + 1)) note="$(task_get "$id" note)" after="$(task_waits_for "$id")"
-    printf '#%-4s %-9s %-24s %s%s%s\n' "$id" "$state" "$(task_get "$id" project)" "$(task_get "$id" title)" \
-      "${after:+ (after${after})}" "${note:+ | ${note%%$'\n'*}}"
+    n=$((n + 1)); task_line "$id" "$state"
   done
   [ "$n" -gt 0 ] || echo "no tasks"
 }
@@ -845,6 +857,47 @@ task_cancel() {
   else echo "#$1 cancelled; $(task_dir "$1") is kept, as it has work that isn't committed or pushed"; fi
 }
 
+# Waits until one of the tasks no longer runs, and prints how it ended. The session that started them
+# runs this in the background: Claude Code wakes a session when its background command exits. It only
+# reads the queue. A stuck one that the user has been told about (--told) counts as running until its
+# status is written again: once answered it goes on, and how that ends is news. When it was written is
+# read before what it says, or a task that goes on in between would look stuck anew.
+task_wait() {
+  local ids=() told="" id state written ended running stuck end usage="usage: rc.sh task wait <id>... [--told <id>[,<id>]]"
+  local -A seen=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --told) told+=" ${2:?--told needs an id}"; shift 2 ;;
+      --*) die "unknown option $1" ;;
+      *) ids+=("${1#\#}"); shift ;;
+    esac
+  done
+  told="${told//[#,]/ }"
+  for id in $told; do
+    task_there "$id"; ids+=("$id"); written="$(stat -c %y "$TASKS/$id/status")"
+    [ "$(task_state "$id")" = stuck ] && seen[$id]="$written"
+  done
+  [ ${#ids[@]} -gt 0 ] || die "$usage"
+  for id in "${ids[@]}"; do task_there "$id"; done
+  mapfile -t ids < <(printf '%s\n' "${ids[@]}" | awk '!had[$0]++')
+  end=$((SECONDS + TASK_WAIT))
+  while :; do
+    ended="" running="" stuck=""
+    for id in "${ids[@]}"; do
+      written="$(stat -c %y "$TASKS/$id/status")"; state="$(task_state "$id")"
+      if [ "$state" = running ]; then running+=" $id"
+      elif [ "$state" = stuck ]; then
+        [ "${seen[$id]:-}" = "$written" ] || ended+="$(task_line "$id" "$state")"$'\n'
+        stuck+=",$id"
+      else ended+="$(task_line "$id" "$state")"$'\n'; fi
+    done
+    [ -z "$ended" ] && [ "$SECONDS" -lt "$end" ] || break
+    sleep "$CHECK_EVERY"
+  done
+  if [ -n "$ended" ]; then printf '%s' "$ended"; else echo "nothing new in $((TASK_WAIT / 60)) minutes"; fi
+  [ -z "$running$stuck" ] || echo "to wait for the rest: $(entry) task wait$running${stuck:+ --told ${stuck#,}}"
+}
+
 task_command() {
   local what="${1:-}" id failed=0
   [ $# -gt 0 ] && shift
@@ -852,6 +905,7 @@ task_command() {
   case "$what" in
     add) task_add "$@"; return ;;
     list) task_list "$@"; return ;;
+    wait) task_wait "$@"; return ;;
     show|edit|next|start|review|stuck|done|cancel) ;;
     *) task_help; exit 1 ;;
   esac
