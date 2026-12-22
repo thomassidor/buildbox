@@ -116,6 +116,7 @@ How it works:
 - **Order.** `--after <id>` holds a task back until another is done. At most 3 run at once (`TASKS_MAX`), rollouts included.
 - **Model and effort.** Name them when you add a task (*"… with Opus, effort high"*) and its session runs with them, also when it's started again: `--model <model>` (an alias such as `opus`, or a full name such as `claude-opus-5-6`) and `--effort <level>` (`low`, `medium`, `high`, `xhigh` or `max`). Without them a task gets Claude Code's defaults. `rc.sh task edit` changes them; for a session that's running, that counts from its next start.
 - **After a restart** of the container, a task that was running shows as `stopped`. Starting it again goes on with the same conversation.
+- **Questions before the start.** Claude Code asks some things before a session is in the app. A task's session doesn't get the one about MCP servers in the repo's `.mcp.json`: it runs with those you allowed in the project's folder (`claude` there, or its settings), and without the others. If something else holds it up for a minute (`TASK_STARTUP`), the task is marked `stuck`, so the session that waits for it tells you.
 - **Tidying up.** A minute after the last message in a done task's session, it closes (a cancelled one's closes at once). One that is still at work or has a question open gets up to an hour. Claude Code then archives it, so it leaves the app's list, and you can still read it among the archived sessions. The task's worktree goes too, unless it has work that isn't committed or pushed. Its branch stays. A task in review stays open until it's done or cancelled, which takes some 250 MB of memory each. A session that is killed outright, for example when the container stops, isn't archived: it stays in the list as offline. Starting a stopped task again uses the same session, also when it was archived. A done one can go on while its session is still open; after that, and for a cancelled one, add a new task.
 
 The queue is in `state/tasks/`, a folder per task. What sessions know about it is in `skills/tasks/SKILL.md`, and what a task's session is told is in `claude-task.md` (a rollout's: `claude-rollout.md`).
@@ -141,7 +142,7 @@ A task's worktree has no gitignored files, so a task can't deploy with the token
 - **Updates.** Every hour, the supervisor runs `git pull --ff-only` on this repo. A pull that fails, for example because of uncommitted changes, is logged and skipped. So keep the box's copy clean. A new `rc.sh` with a syntax error isn't run: the supervisor stays on the one it has.
 - **Logs.** `state/rc.log` records starts, exits and updates, and keeps its last 1000 lines, as does `state/install.log`. `tmux attach -t rc` shows the live windows (Ctrl-b d to leave).
 - **Alerts.** Put a URL in `state/alert-url` to hear when something keeps failing: a Remote Control or service that keeps exiting within a minute, a folder on the list that's gone, or the hourly update failing (for example because of local changes, or a submodule that can't be moved). After 15 minutes of that (and at least two failures), the box POSTs a plain-text message to the URL, with a `Title` header, and sends another once it works again. Any webhook works. A URL with `{text}` in it gets the message there instead, URL-encoded, by GET, for a webhook that reads the text from a query parameter (`https://hooks.example/<id>/<event>?tag={text}`), such as a smart-home hub that starts a flow sending it as a push. With [ntfy](https://ntfy.sh), a topic URL like `https://ntfy.sh/<a-long-random-name>` and the ntfy app give you a push on your phone. Keep the URL out of git, as anyone who has it can post to it or read it. A failed send is retried every 5 minutes.
-- **Trust.** Supervised folders are marked as trusted, since nobody is there to answer Claude Code's trust question.
+- **Trust.** Supervised folders are marked as trusted, since nobody is there to answer Claude Code's trust question. For a worktree, so is the repo it belongs to.
 - **Folder names** may use letters, digits, `.`, `_` and `-`, and must be unique.
 
 ### Settings for every session
@@ -246,6 +247,7 @@ Switching a new box over: a private repo can't be cloned before `rc.sh login`. S
 | `TASKS_MAX` | `3` | tasks that may run at the same time |
 | `ROLLOUT_EVERY` | `60` | seconds between tries to start a rollout that can't start yet |
 | `TASK_LINGER` | `60` | seconds a done task's session stays open after its last message |
+| `TASK_STARTUP` | `60` | seconds a task's session may take to start before the task is marked stuck |
 | `TASK_BUSY` | `3600` | the same for one that is still at work or has a question open |
 | `TASK_WAIT` | `7000` | seconds `rc.sh task wait` waits before it ends by itself |
 | `INSTALL_EVERY` | `300` | seconds between tries to install tmux, Claude Code and `gh` |

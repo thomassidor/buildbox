@@ -46,7 +46,8 @@ case "\$1" in
     [ "\$1" = --resume ] && [ -e "$T/no-session" ] && exit 1
     [ -e "$T/box-state" ] && exec node "$T/box.js" "$T"
     exec sleep 100000 ;;
-  agents) [ ! -e "$T/box-pid" ] || printf '[{"pid":%s,"status":"%s"}]' "\$(cat "$T/box-pid")" "\$(cat "$T/box-state")" ;;
+  agents) [ ! -e "$T/box-none" ] || { echo '[]'; exit 0; }
+    [ ! -e "$T/box-pid" ] || printf '[{"pid":%s,"status":"%s"}]' "\$(cat "$T/box-pid")" "\$(cat "$T/box-state")" ;;
   *) exit 0 ;;
 esac
 EOF
@@ -86,7 +87,7 @@ git config --global init.defaultBranch main; git config --global protocol.file.a
 
 # The box: /work is $T/work, the base folder a plain folder in it (no updates unless a test asks).
 export WORK="$T/work" BOX_HOME="$T/work/home" CLAUDE_BIN="$T/bin/claude" TMUX_SESSION=test \
-  CHECK_EVERY=1 UPDATE_EVERY=0 ROLLOUT_EVERY=1 TASK_LINGER=3600 BOX_CONFIG="$T/work/base"
+  CHECK_EVERY=1 UPDATE_EVERY=0 ROLLOUT_EVERY=1 TASK_LINGER=3600 TASK_STARTUP=3 BOX_CONFIG="$T/work/base"
 mkdir -p "$BOX_CONFIG"
 STATE_DIR="$BOX_CONFIG/state"
 RC="$BOX/rc.sh"
@@ -483,6 +484,41 @@ test_names() {
   stop_supervisor; start_supervisor
 }
 
+# What Claude Code asks before a session is in the app: not about the repo or its MCP servers, and anything
+# else is told.
+# shellcheck disable=SC2317,SC2329  # its helpers are called through check and eventually
+test_startup() {
+  local dir="$STATE_DIR/tasks" id src="$WORK/asks"
+  settings() { arg_after --settings; }
+  is() { [ "$(cat "$dir/$id/status")" = "$1" ]; }
+  make_repo asks '.mcp.json={"mcpServers":{"mine":{"command":"a"},"other":{"command":"b"}}}'
+  rc clone "$T/src/asks" >/dev/null 2>&1
+  mkdir -p "$src/.claude"; echo '{"enabledMcpjsonServers":["mine"]}' > "$src/.claude/settings.local.json"
+  : > "$T/task-args"; touch "$T/box-none"
+  id="$(rc task add asks 'Something' | sed -n 's/^#\([0-9]*\) queued.*/\1/p')"
+  rc task start "$id" >/dev/null 2>&1
+  eventually "a task's session starts" grep -qx -- --settings "$T/task-args"
+  check "without the MCP servers nobody allowed, with those someone did" \
+    test "$(settings)" = '{"enabledMcpjsonServers":["mine"],"disabledMcpjsonServers":["other"]}'
+  sleep 1; check "one that is only just starting counts as running" is running
+  eventually "one that asks something first is stuck" is stuck
+  check "and its note says where to look" grep -q "rc.sh logs task~$id" "$dir/$id/note"
+  rm "$T/box-none"; echo busy > "$T/box-state"; tmux list-panes -t "$(task_window_id "$id")" -F '#{pane_pid}' |
+    xargs -I{} pgrep -P {} -x sleep > "$T/box-pid"
+  eventually "once it's there, the task runs again" is running
+  rc task stuck "$id" "a real question" >/dev/null 2>&1; sleep 3
+  check "a question of its own stays" is stuck
+  rc task cancel "$id" >/dev/null 2>&1; rm -f "$T"/box-state "$T"/box-pid
+
+  # A submodule's worktree: Claude Code asks about the submodule's git folder.
+  git init -q "$T/outer"; git -C "$T/outer" submodule --quiet add "$T/src/asks" sub 2>/dev/null
+  git -C "$T/outer/sub" worktree add -q "$T/sub-tree" -b tree 2>/dev/null
+  ( eval "$(sed -n '/^trust() {/,/^}/p' "$RC")"; trust "$T/sub-tree" )
+  trusted() { node -e 'process.exit(JSON.parse(require("fs").readFileSync(process.argv[1])).projects[process.argv[2]]?.hasTrustDialogAccepted ? 0 : 1)' "$HOME/.claude.json" "$1"; }
+  check "a submodule's worktree is trusted" trusted "$T/sub-tree"
+  check "with the repo it belongs to" trusted "$T/outer/.git/modules/sub"
+}
+
 # Rollouts: they start by themselves, in the project's own folder, and never at the cost of work in it.
 # shellcheck disable=SC2317,SC2329  # its helpers are called through check and eventually
 test_rollout() {
@@ -706,7 +742,7 @@ test_submodule() {
 # .github/workflows/test.yml has to name them all: `1/3` is refused once there aren't three.
 PARTS=(
   "help harness supervise clone add service remove task rollout"
-  "backoff fixes folders names"
+  "backoff fixes folders names startup"
   "alerts install update submodule"
 )
 ALL="${PARTS[*]}"

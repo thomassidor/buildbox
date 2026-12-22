@@ -60,6 +60,7 @@ INSTALL_EVERY="${INSTALL_EVERY:-300}"  # seconds between tries to install tmux, 
 TASKS_MAX="${TASKS_MAX:-3}"            # tasks whose sessions may run at the same time
 ROLLOUT_EVERY="${ROLLOUT_EVERY:-60}"   # seconds between tries to start a rollout that couldn't start
 TASK_LINGER="${TASK_LINGER:-60}"       # seconds a finished task's session stays open after its last message
+TASK_STARTUP="${TASK_STARTUP:-60}"     # seconds a task's session may take to start before it counts as held up by a question
 TASK_BUSY="${TASK_BUSY:-3600}"         # the same for one that is still at work, or has a question open
 TASK_WAIT="${TASK_WAIT:-7000}"         # seconds `task wait` waits: just under the 2 hours that Claude Code
                                        # gives a background command in a Remote Control session, at most
@@ -113,19 +114,23 @@ own_window() {
 }
 
 # Claude Code asks whether to trust a folder the first time; a supervised one has
-# nobody to answer, so it's marked trusted (the key Claude Code keeps in ~/.claude.json).
+# nobody to answer, so it's marked trusted (the key Claude Code keeps in ~/.claude.json). In a worktree
+# it asks about the repository: the folder it was made from, or for a submodule's its git folder.
 trust() {
+  local repo
+  repo="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" && repo="${repo%/.git}"
   node -e '
     const fs = require("fs"), f = require("os").homedir() + "/.claude.json";
     // A file that is there but does not parse (Claude Code halfway through writing it) is left
     // alone: writing {projects} over it would lose the rest. The next start tries again.
     let text = "{}"; try { text = fs.readFileSync(f, "utf8"); } catch (e) { if (e.code !== "ENOENT") throw e; }
     const c = JSON.parse(text);
-    c.projects ??= {}; c.projects[process.argv[1]] ??= {};
-    if (c.projects[process.argv[1]].hasTrustDialogAccepted === true) process.exit();
-    c.projects[process.argv[1]].hasTrustDialogAccepted = true;
+    c.projects ??= {};
+    const asks = process.argv.slice(1).filter((dir) => dir && c.projects[dir]?.hasTrustDialogAccepted !== true);
+    if (!asks.length) process.exit();
+    for (const dir of asks) (c.projects[dir] ??= {}).hasTrustDialogAccepted = true;
     fs.writeFileSync(f + ".tmp", JSON.stringify(c, null, 2)); fs.renameSync(f + ".tmp", f);
-  ' "$1" 2>/dev/null || log "couldn't mark $1 trusted"
+  ' "$1" "${repo:-}" 2>/dev/null || log "couldn't mark $1 trusted"
 }
 
 # The supervisor and a clone or add run at the same time can both find a folder not running;
@@ -976,8 +981,26 @@ task_start() {
 
 # What runs in a task's window: its project's setup the first time, then its session. Started again,
 # the session goes on where it was. When it ends, so does the window.
+# mcp_settings <folder> <project's folder>: settings that turn off the MCP servers the repo brings
+# (.mcp.json) and that nobody has allowed yet. Claude Code asks about each before a session starts, where
+# only the box's terminal shows it. What was allowed in the project's own folder counts here too.
+mcp_settings() {
+  [ -f "$1/.mcp.json" ] || return 0
+  node -e '
+    const fs = require("fs"), [dir, src] = process.argv.slice(1), home = require("os").homedir();
+    const read = (file) => { try { return JSON.parse(fs.readFileSync(file, "utf8")) ?? {}; } catch { return {}; } };
+    const from = [home + "/.claude/settings.json", dir + "/.claude/settings.json", src + "/.claude/settings.json",
+      src + "/.claude/settings.local.json"].map(read).concat(read(home + "/.claude.json").projects?.[src] ?? {});
+    if (from.some((s) => s.enableAllProjectMcpServers === true)) process.exit();
+    const allowed = from.flatMap((s) => s.enabledMcpjsonServers ?? []);
+    const off = Object.keys(read(dir + "/.mcp.json").mcpServers ?? {}).filter((name) => !allowed.includes(name));
+    const on = allowed.filter((name) => !off.includes(name));
+    console.log(JSON.stringify({ enabledMcpjsonServers: on, disabledMcpjsonServers: off }));
+  ' "$1" "$2" 2>/dev/null
+}
+
 task_run() {
-  local id="$1" dir prompt rcsh extra="" began model effort options=() told=claude-task.md place again=""
+  local id="$1" dir prompt rcsh extra="" began model effort options=() told=claude-task.md place again="" mcp
   dir="$(task_dir "$id")" rcsh="$(entry)"; cd "${dir:?}" || exit 1
   export BUILDBOX_TASK="$id"
   place="Branch: $(task_get "$id" branch), from origin/$(task_get "$id" base), which is also where a pull request goes."
@@ -989,7 +1012,10 @@ task_run() {
   model="$(task_get "$id" model)" effort="$(task_get "$id" effort)"
   [ -z "$model" ] || options+=(--model "$model")
   [ -z "$effort" ] || options+=(--effort "$effort")
+  mcp="$(mcp_settings "$dir" "$(project_dir "$(task_get "$id" project)")")"
+  [ -z "$mcp" ] || options+=(--settings "$mcp")
   if [ -e "$TASKS/$id/began" ]; then
+    task_set "$id" launched "$(date +%s)"
     began=$SECONDS
     # It comes back in the app under the name it had, whatever name it gets here: see rename_tasks.
     "$CLAUDE_BIN" --resume "$(task_get "$id" session)" --remote-control "$(task_session_name "$id")" "${options[@]}" \
@@ -1012,6 +1038,7 @@ ${extra:+$extra
 }
 $(task_get "$id" details)"
   task_set "$id" named "$(task_session_name "$id")"
+  task_set "$id" launched "$(date +%s)"
   "$CLAUDE_BIN" --session-id "$(task_get "$id" session)" --remote-control "$(task_session_name "$id")" \
     "${options[@]}" "$prompt"
   log "$(task_window "$id"): its session ended"
@@ -1072,16 +1099,48 @@ task_rename() {
   return 1
 }
 
-# session_idle <window> <sessions>: whether the Claude Code session in that window waits for a prompt,
-# by what `claude agents --json` says of the processes on its terminal.
-session_idle() {
+# The supervisor's: a session that hasn't started TASK_STARTUP seconds after Claude Code did waits for an
+# answer that only the box's terminal shows (Claude Code asks some things first), so it isn't in the app
+# and nobody would know. Its task is stuck then, which ends a `task wait`, and goes on once it started.
+# `launched` is when Claude Code did, and is gone once the session is there; `heldup`: marked so here.
+check_startups() {
+  local file id window state sessions=""
+  for file in "$TASKS"/*/launched; do
+    [ -f "$file" ] || continue
+    id="$(basename "$(dirname "$file")")"
+    window="$(window_id "$(task_window "$id")")"
+    if [ -z "$window" ]; then task_unset "$id" launched; task_unset "$id" heldup; continue; fi
+    [ -n "$sessions" ] || sessions="$(timeout 20 "$CLAUDE_BIN" agents --json 2>/dev/null </dev/null)"
+    [ -n "$sessions" ] || return 0
+    state="$(session_state "$window" "$sessions")" || continue
+    if [ -n "$state" ]; then
+      task_unset "$id" launched
+      [ -f "$TASKS/$id/heldup" ] || continue
+      task_unset "$id" heldup
+      [ "$(task_get "$id" status)" != stuck ] || task_status "$id" running ""
+    elif [ ! -f "$TASKS/$id/heldup" ] && [ "$(task_get "$id" status)" = running ] &&
+      [ $(($(date +%s) - $(<"$file"))) -ge "$TASK_STARTUP" ]; then
+      task_set "$id" heldup yes
+      task_status "$id" stuck "Its session hasn't started and isn't in the app: Claude Code asks something first, see rc.sh logs $(task_window "$id")"
+    fi
+  done
+}
+
+# session_state <window> <sessions>: what the Claude Code session in that window does (idle, busy, waiting),
+# by what `claude agents --json` says of the processes on its terminal, or nothing when there is none.
+# It fails when it can't tell.
+session_state() {
   local tty; tty="$(tmux display-message -p -t "$1" '#{pane_tty}')"
   [ -n "$tty" ] && node -e '
     const pids = process.argv[2].split(/\s+/).map(Number);
     const own = JSON.parse(process.argv[1]).filter((s) => pids.includes(s.pid));
-    process.exit(own.length === 1 && own[0].status === "idle" ? 0 : 1);
+    if (own.length > 1) process.exit(1);
+    console.log(own[0]?.status ?? "");
   ' "$2" "$(pgrep -t "${tty#/dev/}")" 2>/dev/null
 }
+
+# session_idle <window> <sessions>: whether that session waits for a prompt.
+session_idle() { [ "$(session_state "$1" "$2")" = idle ]; }
 
 # input_box <window>: what is in the input box of the session there, without spaces (long text wraps),
 # or a failure when the cursor isn't at the end of one: a question or a menu is open, or someone scrolls.
@@ -1292,7 +1351,7 @@ case "${1:-}" in
       if [ "$UPDATE_EVERY" -gt 0 ] && [ $((SECONDS - last_update)) -ge "$UPDATE_EVERY" ]; then
         last_update=$SECONDS; update
       fi
-      keep_installing; ensure; rename_tasks; tidy_tasks; start_rollouts; check_alerts; trim_log
+      keep_installing; ensure; check_startups; rename_tasks; tidy_tasks; start_rollouts; check_alerts; trim_log
       sleep "$CHECK_EVERY" & wait $!
     done
     ;;

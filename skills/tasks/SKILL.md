@@ -56,7 +56,7 @@ When you start more tasks while a wait runs, give those a wait of their own. A w
 When asked how things stand, or before you offer what to start next:
 
 - `{{rc}} task list`. **review**: look at the pull request (`gh pr view <link> --json state,mergedAt,statusCheckRollup`). Merged: `{{rc}} task done <id> "<link>: merged"`, which frees the tasks after it (and a rollout after it then starts by itself: tell the user). Checks that fail: offer to go on with the task.
-- **stuck**: its note says what it needs. The user answers in that task's own session in the app; say its name.
+- **stuck**: its note says what it needs. The user answers in that task's own session in the app; say its name. When the note says that its session hasn't started, it isn't in the app: read the question with `{{rc}} logs task~<id>`, ask the user what to answer, and give that in its window (`tmux send-keys`).
 - **stopped**: its session ended before it said how, for example because the container restarted. Offer to start it again: it goes on where it was.
 - **queued, with (rollout: …)**: why a rollout hasn't started.
 - **done**, **cancelled**: a done task's session closes a minute after its last message, a cancelled one's at once. It's then among the archived sessions in the app, where the user can read it but not go on with it: more work is a new task. One in review stays open until it's marked done or cancelled, so mark it once its pull request is merged.
