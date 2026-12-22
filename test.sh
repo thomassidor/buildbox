@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests rc.sh with a stand-in `claude`, in a scratch folder with a tmux server of its own:
-#   ./test.sh            all of them (about a minute)
+#   ./test.sh            all of them (about two minutes)
 #   ./test.sh <name>...  some of them (the test_* functions below, without test_)
 #
 # It can't reach a live box: started with anything of one in the environment (a session on a box
@@ -233,6 +233,54 @@ test_alerts() {
   rc remove down2 >/dev/null; stop_supervisor; rm "$STATE_DIR/alert-url"
 }
 
+# Names that look like each other, or like the tmux session, and a folder deleted without `remove`.
+test_folders() {
+  make_repo rc; make_repo twin
+  check "a folder named like the tmux session" rc clone "$T/src/rc" test
+  check "a folder cloned after it still starts" rc clone "$T/src/twin"
+  check "it runs" listed "running  $WORK/twin"
+  rc clone "$T/src/twin" twin-1.2 >/dev/null 2>&1; rc clone "$T/src/twin" twin-1x2 >/dev/null 2>&1
+  mkdir -p "$STATE_DIR/failing"; touch "$STATE_DIR/failing/twin-1.2" "$STATE_DIR/failing/twin-1.2.alerted"
+  rc remove twin >/dev/null 2>&1
+  check "remove keeps what's noted of a folder with a longer name" test -e "$STATE_DIR/failing/twin-1.2.alerted"
+  rc remove twin-1.2 >/dev/null 2>&1
+  check "remove forgets the folder's own" test ! -e "$STATE_DIR/failing/twin-1.2" -a ! -e "$STATE_DIR/failing/twin-1.2.alerted"
+  check "remove takes a dot for a dot" grep -qx "$WORK/twin-1x2" "$STATE_DIR/folders"
+
+  local pane; pane="$(tmux list-windows -t "=test" -F '#{window_name} #{pane_id}' | awk '$1 == "twin-1x2" { print $2 }')"
+  check "a session can't remove its own folder" bash -c "! TMUX_PANE='$pane' bash '$RC' remove twin-1x2"
+  check "it's still on the list" grep -qx "$WORK/twin-1x2" "$STATE_DIR/folders"
+
+  rm -rf "$WORK/twin-1x2"; tmux kill-window -t "$pane"
+  eventually "a deleted folder is logged" logged "twin-1x2: not started: .* is missing"
+  eventually "and noted for an alert" bash -c "[ \$(wc -l < '$STATE_DIR/failing/twin-1x2') = 2 ]"
+  sleep 3
+  check "but logged only once" test "$(grep -c 'twin-1x2: not started' "$STATE_DIR/rc.log")" = 1
+  rc remove twin-1x2 >/dev/null 2>&1; rc remove test >/dev/null 2>&1
+}
+
+# A box whose Claude Code can't be installed at first (no network yet).
+test_install() {
+  stop_supervisor
+  printf '#!/bin/sh\n[ -e "%s/online" ] || exit 1\ncp "%s/bin/claude" "%s/bin/claude-late"\n' "$T" "$T" "$T" > "$T/bin/npm"
+  CLAUDE_BIN="$T/bin/claude-late" INSTALL_EVERY=1 start_supervisor
+  eventually "a failed install is noted" test -s "$STATE_DIR/failing/~install"
+  touch "$T/online"
+  eventually "it's tried again until it works" test -x "$T/bin/claude-late"
+  eventually "then nothing is noted" test ! -e "$STATE_DIR/failing/~install"
+  stop_supervisor
+  # Extras that take long: the Remote Controls don't wait for them.
+  printf '#!/bin/sh\necho x >> "%s/slow"; exec sleep 100000\n' "$T" > "$T/bin/npm"
+  rm -f "$T/slow"; tmux kill-window -t "=test:base"
+  printf '#!/bin/sh\nexit 1\n' > "$T/bin/jscpd"; printf '#!/bin/sh\nexit 1\n' > "$T/bin/knip"; chmod +x "$T/bin/jscpd" "$T/bin/knip"
+  EXTRAS_TIMEOUT=5 start_supervisor
+  eventually "the extras are installing" test -e "$T/slow"
+  eventually "the Remote Control starts meanwhile" listed "running  $BOX_CONFIG"
+  eventually "extras that hang are given up" logged "installing the extras failed or took over 5s"
+  stop_supervisor
+  rm "$T/bin/jscpd" "$T/bin/knip"; printf '#!/bin/sh\nexit 1\n' > "$T/bin/npm"
+}
+
 # The public repo on its own: a clone of it as the base folder, updated from its origin.
 test_update() {
   stop_supervisor
@@ -257,20 +305,54 @@ test_update() {
     echo "# another" >> "$T/seed/claude-user.md"
     git -C "$T/seed" commit -qam three && git -C "$T/seed" push -q origin HEAD:main
     eventually "a pull blocked by local changes is logged" logged "update: pulling $base failed"
+    git -C "$base" checkout -q -- . && eventually "it works again once they're gone" test ! -e "$base/state/failing/~update"
+    echo "if then" >> "$T/seed/rc.sh"
+    git -C "$T/seed" commit -qam four && git -C "$T/seed" push -q origin HEAD:main
+    eventually "a broken rc.sh isn't run" logged "new rc.sh has a syntax error"
+    check "the supervisor lives on" kill -0 "$SUP"
     kill "$SUP" 2>/dev/null
     echo "$passed $failed" > "$T/sub"
   )
   read -r p f < "$T/sub"; passed=$p failed=$f
 }
 
-ALL="help harness supervise clone add service remove backoff fixes alerts update"
+# A settings folder with this repo as its submodule, which has local changes when it has to move.
+test_submodule() {
+  stop_supervisor
+  local pub="$T/pub" priv="$T/priv" base="$T/work/settings"
+  git init -q "$pub" && cp "$BOX/rc.sh" "$BOX/claude-settings.json" "$BOX/claude-user.md" "$pub/"
+  git -C "$pub" add -A && git -C "$pub" commit -qm one
+  git init -q "$priv" && git -C "$priv" submodule add -q "$pub" buildbox 2>/dev/null
+  echo state/ > "$priv/.gitignore"; git -C "$priv" add -A && git -C "$priv" commit -qm one
+  git clone -q --recurse-submodules "$priv" "$base" 2>/dev/null
+  echo "# two" >> "$pub/rc.sh"; git -C "$pub" commit -qam two
+  git -C "$priv/buildbox" pull -q origin main 2>/dev/null; git -C "$priv" commit -qam two
+  echo local >> "$base/buildbox/claude-user.md"
+  mkdir -p "$base/state"; echo "https://alerts.example/topic" > "$base/state/alert-url"; : > "$T/sent"
+  # shellcheck disable=SC2030,SC2031
+  (
+    export BOX_CONFIG="$base" UPDATE_EVERY=1 ALERT_AFTER=2 RC="$base/buildbox/rc.sh" STATE_DIR="$base/state"
+    start_supervisor
+    eventually "a submodule with local changes isn't moved" logged "has local changes; not moved"
+    eventually "and an alert says so" grep -q "hourly update of .* keeps failing" "$T/sent"
+    git -C "$base/buildbox" checkout -q -- .
+    eventually "once they're gone it's moved" bash -c "[ \$(git -C '$base/buildbox' rev-parse HEAD) = \$(git -C '$pub' rev-parse HEAD) ]"
+    eventually "and its rc.sh takes over" logged "rc.sh changed, supervisor restarting"
+    eventually "and an alert says it works again" grep -q "works again" "$T/sent"
+    kill "$SUP" 2>/dev/null
+    echo "$passed $failed" > "$T/sub"
+  )
+  read -r p f < "$T/sub"; passed=$p failed=$f
+}
+
+ALL="help harness supervise clone add service remove backoff fixes folders alerts install update submodule"
 tests=("$@")
 [ ${#tests[@]} -gt 0 ] || read -ra tests <<< "$ALL"
 for t in "${tests[@]}"; do
   echo "== $t"
   case " $ALL " in *" $t "*) ;; *) echo "no test $t"; failed=$((failed + 1)); continue ;; esac
   # The supervisor runs for every test after the first that needs it.
-  [ "$t" != help ] && [ "$t" != harness ] && [ "$t" != update ] && [ -z "$SUP" ] && start_supervisor
+  [ "$t" != help ] && [ "$t" != harness ] && [ "$t" != install ] && [ "$t" != update ] && [ "$t" != submodule ] && [ -z "$SUP" ] && start_supervisor
   "test_$t"
   [ -d "$T" ] && [ -d "$S" ] || { echo "the scratch folder is gone; stopping"; exit 1; }
 done

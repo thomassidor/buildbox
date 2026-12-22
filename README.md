@@ -81,9 +81,9 @@ In the Claude app, the box shows up as `buildbox`, with a folder for each repo.
 | `rc.sh list` | Shows each folder and whether its Remote Control (and service) is running. |
 | `rc.sh logs <folder> [lines]` | Shows the end of the folder's screen and its log lines. Start here when something doesn't come up. |
 | `rc.sh restart <folder> [remote-control]` | Restarts the folder's service. Its Remote Control keeps running. With `remote-control`, it restarts the Remote Control instead (one that's stuck, or to pick up a new Claude Code). That drops the folder's open sessions. A session can't restart its own folder's Remote Control. |
-| `rc.sh remove <folder>` | Stops the folder's Remote Control and takes it off the list. The files stay. |
+| `rc.sh remove <folder>` | Stops the folder's Remote Control and takes it off the list. The files stay. A session can't remove its own folder. |
 | `rc.sh login` | Logs in Claude Code and GitHub, skipping whatever is already logged in. Safe to run again. |
-| `rc.sh install` | Installs what the container is missing. The supervisor runs this at every start. |
+| `rc.sh install` | Installs what the container is missing. The supervisor does this at every start: tmux, Claude Code and `gh` first (tried again every 5 minutes until they're there), then the rest in the background while the sessions already run. |
 | `rc.sh supervise` | The container's command. |
 
 ## Preparing a repo for the box
@@ -98,9 +98,9 @@ Each repo keeps its own `CLAUDE.md` for its sessions.
 ## How it behaves
 
 - **Restarts.** A Remote Control or service that stops is started again after 5 seconds. One that keeps stopping within a minute (an expired login, say) is retried less often, up to every 5 minutes, and `rc.log` says why. A closed window comes back within 15 seconds.
-- **Updates.** Every hour, the supervisor runs `git pull --ff-only` on this repo. A pull that fails, for example because of uncommitted changes, is logged and skipped. So keep the box's copy clean.
+- **Updates.** Every hour, the supervisor runs `git pull --ff-only` on this repo. A pull that fails, for example because of uncommitted changes, is logged and skipped. So keep the box's copy clean. A new `rc.sh` with a syntax error isn't run: the supervisor stays on the one it has.
 - **Logs.** `state/rc.log` records starts, exits and updates, and keeps its last 1000 lines, as does `state/install.log`. `tmux attach -t rc` shows the live windows (Ctrl-b d to leave).
-- **Alerts.** Put a URL in `state/alert-url` to hear when something keeps failing: a Remote Control or service that keeps exiting within a minute, or the hourly update failing (for example because of local changes). After 15 minutes of that (and at least two failures), the box POSTs a plain-text message to the URL, with a `Title` header, and sends another once it works again. Any webhook works. A URL with `{text}` in it gets the message there instead, URL-encoded, by GET, for a webhook that reads the text from a query parameter (`https://hooks.example/<id>/<event>?tag={text}`), such as a smart-home hub that starts a flow sending it as a push. With [ntfy](https://ntfy.sh), a topic URL like `https://ntfy.sh/<a-long-random-name>` and the ntfy app give you a push on your phone. Keep the URL out of git, as anyone who has it can post to it or read it. A failed send is retried every 5 minutes.
+- **Alerts.** Put a URL in `state/alert-url` to hear when something keeps failing: a Remote Control or service that keeps exiting within a minute, a folder on the list that's gone, or the hourly update failing (for example because of local changes, or a submodule that can't be moved). After 15 minutes of that (and at least two failures), the box POSTs a plain-text message to the URL, with a `Title` header, and sends another once it works again. Any webhook works. A URL with `{text}` in it gets the message there instead, URL-encoded, by GET, for a webhook that reads the text from a query parameter (`https://hooks.example/<id>/<event>?tag={text}`), such as a smart-home hub that starts a flow sending it as a push. With [ntfy](https://ntfy.sh), a topic URL like `https://ntfy.sh/<a-long-random-name>` and the ntfy app give you a push on your phone. Keep the URL out of git, as anyone who has it can post to it or read it. A failed send is retried every 5 minutes.
 - **Trust.** Supervised folders are marked as trusted, since nobody is there to answer Claude Code's trust question.
 - **Folder names** may use letters, digits, `.`, `_` and `-`, and must be unique.
 
@@ -198,6 +198,8 @@ Switching a new box over: a private repo can't be cloned before `rc.sh login`. S
 | `UPDATE_EVERY` | `3600` | seconds between pulls; `0` turns them off |
 | `HEALTHY_AFTER` | `60` | seconds a run must last to count as up, not a quick exit |
 | `ALERT_AFTER` | `900` | seconds something keeps failing before an alert goes out |
+| `INSTALL_EVERY` | `300` | seconds between tries to install tmux, Claude Code and `gh` |
+| `EXTRAS_TIMEOUT` | `1800` | seconds the other installs may take together |
 
 ## Related projects
 
@@ -214,7 +216,7 @@ By the same maker, and made to work together.
 
 ### Testing a change
 
-Run `./test.sh` (or `./test.sh clone update` for some of it). It starts `rc.sh` in a scratch folder, with a stand-in `claude` (a script that sleeps), its own tmux server and failing stand-ins for the installers. It checks the supervisor, `clone`, `add`, services, `remove`, the backoff, and an update that changes `rc.sh` while windows run. It needs tmux, git, node and flock, and takes under a minute. Started from a session on a box, it restarts itself under `env -i`, so it can't reach the box's own tmux server or folder list. GitHub Actions runs it and shellcheck on every pull request.
+Run `./test.sh` (or `./test.sh clone update` for some of it). It starts `rc.sh` in a scratch folder, with a stand-in `claude` (a script that sleeps), its own tmux server and failing stand-ins for the installers. It checks the supervisor, `clone`, `add`, services, `remove`, the backoff, updates (a new `rc.sh` while windows run, a broken one, a submodule with local changes) and an install that fails at first. It needs tmux, git, node and flock, and takes about two minutes. Started from a session on a box, it restarts itself under `env -i`, so it can't reach the box's own tmux server or folder list. GitHub Actions runs it and shellcheck on every pull request.
 
 Add a test for a change to `rc.sh`: a `test_<name>` function in `test.sh`, and its name in `ALL`.
 
