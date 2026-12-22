@@ -41,7 +41,7 @@ case "\$1" in
   auth) [ ! -e "$T/logged-out" ] ;;
   remote-control) echo "remote control in \$PWD"; [ -e "$T/fail" ] || [ -e .fail ] && exit 69; exec sleep 100000 ;;
   --session-id|--resume)
-    printf '%s\n' "\$PWD" "\$@" >> "$T/task-args"
+    printf '%s\n' "\$PWD" "\$@" >> "$T/task-args"; echo "\$BUILDBOX_TASK" >> "$T/task-ids"
     [ "\$1" = --resume ] && [ -e "$T/no-session" ] && exit 1
     exec sleep 100000 ;;
   *) exit 0 ;;
@@ -56,7 +56,7 @@ git config --global init.defaultBranch main; git config --global protocol.file.a
 
 # The box: /work is $T/work, the base folder a plain folder in it (no updates unless a test asks).
 export WORK="$T/work" BOX_HOME="$T/work/home" CLAUDE_BIN="$T/bin/claude" TMUX_SESSION=test \
-  CHECK_EVERY=1 UPDATE_EVERY=0 BOX_CONFIG="$T/work/base"
+  CHECK_EVERY=1 UPDATE_EVERY=0 ROLLOUT_EVERY=1 BOX_CONFIG="$T/work/base"
 mkdir -p "$BOX_CONFIG"
 STATE_DIR="$BOX_CONFIG/state"
 RC="$BOX/rc.sh"
@@ -380,6 +380,138 @@ test_task() {
   check "it has them too" test "$(sed -n '/^--session-id$/,$p' "$T/task-args" | grep -xcE -- '--model|opus|--effort|max')" = 4
 }
 
+# Rollouts: they start by themselves, in the project's own folder, and never at the cost of work in it.
+# shellcheck disable=SC2317,SC2329  # its helpers are called through check and eventually
+test_rollout() {
+  local dir="$STATE_DIR/tasks" web="$WORK/web2" src="$T/src/web2" a b c d e f waiter pin
+  # add <arguments of task add>: its id. As `as <id> add ...`, from that task's session.
+  add() { rc task add "$@" | sed -n 's/^#\([0-9]*\) queued.*/\1/p'; }
+  as() { local BUILDBOX_TASK="$1"; export BUILDBOX_TASK; shift; "$@"; }
+  is() { [ "$(rc task show "$1" | sed -n 's/^status: //p')" = "$2" ]; }
+  says() { rc task list all | grep "^#$1 " | grep -qF -- "$2"; }
+  not() { ! "$@"; }
+  close() { tmux kill-window -t "$(task_window_id "$1")"; }
+  tip() { [ "$(git -C "$web" rev-parse HEAD)" = "$(git -C "$src" rev-parse HEAD)" ]; }
+  change() { echo "$1" >> "$src/README"; git -C "$src" commit -qam "$1"; }
+  make_repo web2-lib
+  make_repo web2 ".gitignore=.env" ".buildbox/setup.sh=touch .env"
+  git -C "$src" submodule add -q "$T/src/web2-lib" ext 2>/dev/null; git -C "$src" commit -qm ext
+  rc clone "$src" web2 >/dev/null 2>&1; echo "token" > "$web/.env"
+
+  # Off, as it is for everyone at first.
+  a="$(add web2 "Not by itself" --rollout)"; sleep 3
+  check "a rollout doesn't start by itself unless the owner allows it" is "$a" queued
+  check "and the list says so" says "$a" "(rollout: not by itself, as state/rollouts doesn't have web2)"
+  rc task cancel "$a" >/dev/null
+
+  echo web2 > "$STATE_DIR/rollouts"; : > "$T/task-args"
+  a="$(add web2 "The change")"; rc task start "$a" >/dev/null 2>&1
+  b="$(as "$a" add web2 "Put it live" "step one" --rollout)"
+  check "one that a task queues comes after that task" grep -qx "$a" "$dir/$b/after"
+  check "for the branch its pull request goes to" grep -qx main "$dir/$b/base"
+  check "a task's session can't make a task a rollout" not as "$a" rc task edit "$a" "The change" --rollout
+  c="$(add web2 "An ordinary one" --after "$a")"
+  rc task wait "$a" > "$T/waited" 2>&1 & waiter=$!
+  change two; sleep 3
+  check "it waits for that task" is "$b" queued
+  check "and so does the wait" kill -0 "$waiter"
+  rc task "done" "$a" > "$T/done"
+  check "done says that the rollout starts" grep -q "^rollout #$b (web2: Put it live) starts by itself" "$T/done"
+  eventually "then it starts by itself" is "$b" running
+  check "an ordinary task doesn't" is "$c" queued
+  eventually "the wait ends" not kill -0 "$waiter"
+  # What the first wait didn't tell, the one it says to go on with does.
+  rc task wait --starts "$b" >> "$T/waited" 2>&1
+  check "whoever waited for the task hears that the rollout started" grep -q "^#$b *started .*Put it live (rollout)" "$T/waited"
+  check "and how to hear how it ends" bash -c "tail -n 1 '$T/waited' | grep -q 'task wait $b\$'"
+  eventually "it runs in the project's own folder" grep -qxF "$web" "$T/task-args"
+  check "with what is only there" grep -qx token "$web/.env"
+  check "without a worktree" test ! -e "$WORK/.tasks/web2-$b"
+  check "brought up to date" tip
+  check "told that starting isn't approval" grep -qF "that is not the user's go for anything" "$T/task-args"
+  check "with its own id filled in" grep -qF "$RC task stuck $b" "$T/task-args"
+  check "and its steps" grep -qx "step one" "$T/task-args"
+  check "its session knows which task it is" grep -qx "$b" "$T/task-ids"
+  check "a rollout can't queue another" not as "$b" rc task add web2 More --rollout
+  check "but it can queue an ordinary task" as "$b" rc task add web2 "A fix"
+
+  # One at a time, also while it waits for an answer, and it counts towards the most at once.
+  d="$(add web2 "The next one" --rollout)"
+  eventually "a second one waits for the first" says "$d" "(rollout: waits, as rollout #$b of the same project is running)"
+  rc task stuck "$b" "your go?" >/dev/null; sleep 2
+  eventually "also when that one is stuck" says "$d" "rollout #$b of the same project is stuck"
+  check "nor does it start by hand" not rc task start "$d"
+  rc task start "$b" >/dev/null
+  check "a rollout takes a place" bash -c "TASKS_MAX=1 bash '$RC' task start $c 2>&1 | grep -q 'the most at once'"
+
+  # Work in the folder is never touched, and the rollout says what it waits for.
+  echo mine >> "$web/README"; change three
+  check "done says that the folder isn't clean" bash -c "bash '$RC' task done $b 'live' | grep -q 'has local changes: a rollout leaves'"
+  eventually "local changes hold the next one" says "$d" "$web has local changes"
+  check "and stay" grep -qx mine "$web/README"
+  git -C "$web" checkout -q -b other
+  git -C "$web" commit -qam mine
+  eventually "so does another branch" says "$d" "$web is on other, not on main"
+  git -C "$web" checkout -q main; git -C "$web" merge -q other
+  eventually "and a commit that isn't on origin" says "$d" "$web has commits that aren't on origin"
+  git -C "$web" branch -f keep; git -C "$web" reset -q --hard origin/main
+  echo mine > "$web/ext/new"
+  sleep 1; eventually "and changes in a submodule" bash -c "bash '$RC' task list | grep '^#$d ' | grep -qE 'local changes in ext|running'"
+  check "it hasn't started" not is "$d" running
+  close "$b"; touch -d '2 hours ago' "$dir/$b/status"
+  eventually "a finished rollout is tidied up" grep -qx yes "$dir/$b/tidied"
+  check "and its folder stays, with what's in it" test -e "$web/.env" -a -e "$web/ext/new"
+  rm "$web/ext/new"
+  eventually "once it's all gone, the next one starts" is "$d" running
+  check "up to date" tip
+  check "logged as started by itself" logged "task~$d: a rollout, started by itself"
+
+  # A submodule that's only behind is moved along; a file that git ignores isn't overwritten.
+  rc task cancel "$d" >/dev/null
+  check "cancelling one leaves the folder" test -e "$web/.env" -a -d "$web/.git"
+  echo x >> "$T/src/web2-lib/README"; git -C "$T/src/web2-lib" commit -qam two
+  git -C "$src/ext" pull -q origin main 2>/dev/null; change four
+  pin="$(git -C "$src/ext" rev-parse HEAD)"; git -C "$web" pull -q --no-recurse-submodules origin main 2>/dev/null
+  git -C "$web" fetch -q
+  check "a pull left the submodule behind" test "$(git -C "$web/ext" rev-parse HEAD)" != "$pin"
+  echo other > "$src/.env"; git -C "$src" add -f .env; git -C "$src" commit -qm env
+  e="$(add web2 "With an .env" --rollout)"
+  eventually "a file git ignores holds it, instead of being overwritten" says "$e" "$web can't be moved forward to origin/main"
+  check "and is as it was" grep -qx token "$web/.env"
+  git -C "$src" rm -q --cached .env; git -C "$src" commit -qm "no env"
+  eventually "without it, it starts" is "$e" running
+  check "with the submodule moved along" test "$(git -C "$web/ext" rev-parse HEAD)" = "$pin"
+
+  # Stopped halfway, it doesn't start again by itself, and goes on in the folder as it is.
+  close "$e"; echo halfway > "$web/log"; sleep 3
+  check "one that stopped doesn't start again by itself" is "$e" stopped
+  : > "$T/task-args"; rm -f "$T/no-session"
+  check "but by hand, with its own changes there" rc task start "$e"
+  eventually "it goes on" grep -qx -- --resume "$T/task-args"
+  rm "$web/log"; rc task "done" "$e" live >/dev/null
+
+  # A task that's there made a rollout, as when it got stuck on what only the folder has.
+  sed -i '/web2/d' "$STATE_DIR/rollouts"
+  f="$(add web2 "Stuck on a token")"; rc task start "$f" >/dev/null 2>&1
+  check "one that runs can't be made a rollout" not rc task edit "$f" "Stuck on a token" --rollout
+  eventually "its worktree is there" test -e "$dir/$f/began"
+  git -C "$WORK/.tasks/web2-$f" clean -qfdx
+  rc task stuck "$f" "no token" >/dev/null
+  check "a stuck one can" rc task edit "$f" "Stuck on a token" --rollout
+  check "it's back in the queue" is "$f" queued
+  check "its session is closed" test "$(window_count "task~$f")" = 0
+  check "its worktree is gone" test ! -e "$WORK/.tasks/web2-$f"
+  : > "$T/task-args"
+  check "where rollouts are off, it starts by hand" rc task start "$f"
+  eventually "anew" grep -qx -- --session-id "$T/task-args"
+  check "in the project's folder" grep -qxF "$web" "$T/task-args"
+  rc task cancel "$f" >/dev/null
+  f="$(add web2 "Not a rollout after all" --rollout)"
+  check "and back to an ordinary one" rc task edit "$f" "Not a rollout after all" --no-rollout
+  echo web2 > "$STATE_DIR/rollouts"; sleep 3
+  check "which doesn't start by itself" is "$f" queued
+}
+
 # A box whose Claude Code can't be installed at first (no network yet).
 test_install() {
   stop_supervisor
@@ -466,7 +598,7 @@ test_submodule() {
   read -r p f < "$T/sub"; passed=$p failed=$f
 }
 
-ALL="help harness supervise clone add service remove backoff fixes folders task alerts install update submodule"
+ALL="help harness supervise clone add service remove backoff fixes folders task rollout alerts install update submodule"
 tests=("$@")
 [ ${#tests[@]} -gt 0 ] || read -ra tests <<< "$ALL"
 for t in "${tests[@]}"; do

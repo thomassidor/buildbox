@@ -58,6 +58,7 @@ HEALTHY_AFTER="${HEALTHY_AFTER:-60}"   # seconds a run must last to count as up,
 ALERT_AFTER="${ALERT_AFTER:-900}"      # seconds something keeps failing before an alert goes out
 INSTALL_EVERY="${INSTALL_EVERY:-300}"  # seconds between tries to install tmux, Claude Code and gh
 TASKS_MAX="${TASKS_MAX:-3}"            # tasks whose sessions may run at the same time
+ROLLOUT_EVERY="${ROLLOUT_EVERY:-60}"   # seconds between tries to start a rollout that couldn't start
 TASK_LINGER="${TASK_LINGER:-3600}"     # seconds a finished task's session stays open
 TASK_WAIT="${TASK_WAIT:-7000}"         # seconds `task wait` waits: just under the 2 hours that Claude Code
                                        # gives a background command in a Remote Control session, at most
@@ -580,40 +581,57 @@ login() {
 # `task start`; then it is a Claude Code session of its own, in a worktree of its project
 # (/work/.tasks/<project>-<id>, on a branch task-<id>-...), in the window task~<id>, and with Remote
 # Control, so it's in the Claude app like any other. The session says itself how it ended.
+#
+# The one exception is a rollout (the field `kind` is `rollout`), for putting something live: it runs in
+# the project's own folder, which has what git doesn't (a .env), and the supervisor starts it once what
+# it comes after is done, in the projects that state/rollouts names (one a line; the owner's choice).
+# A task's session has its id in BUILDBOX_TASK: a rollout that a task queues comes after that task, and
+# a rollout can't queue another.
 TASKS="$STATE/tasks"
 TASK_TREES="$WORK/.tasks"
 
 task_help() {
   cat <<'EOF'
 rc.sh task add <project> <title> [details | -] [--after <id>[,<id>]] [--base <branch>]
-            [--model <model>] [--effort <level>]
+            [--model <model>] [--effort <level>] [--rollout]
                               puts a task in the queue (-: the details come from stdin; --after: it can't
                               start before those are done; --base: start from this branch, not the one the
                               project's folder is on; --model: an alias, such as opus, or a full name;
-                              --effort: low, medium, high, xhigh or max; without them, Claude Code's own)
+                              --effort: low, medium, high, xhigh or max; without them, Claude Code's own;
+                              --rollout: it puts something live, so it runs in the project's own folder and,
+                              if state/rollouts names the project, STARTS BY ITSELF once those are done)
 rc.sh task list [all]         the open tasks, in the queue's order (all: the finished ones too)
 rc.sh task show <id>          everything about one
 rc.sh task edit <id> <title> [details | -] [--after ...] [--base ...] [--model ...] [--effort ...]
+            [--rollout | --no-rollout]
+                              changes it; --rollout makes a task that isn't running a rollout, back in the
+                              queue (its session is closed); --no-rollout: an ordinary task again
 rc.sh task next <id>          to the front of the queue
 rc.sh task start <id>...      starts it as a Claude Code session of its own (or goes on with it)
 rc.sh task review <id> [note] its work waits for a review (a pull request)
 rc.sh task stuck <id> [note]  it needs an answer
 rc.sh task done <id> [note]   it's finished
 rc.sh task cancel <id>        stops it; a copy with work that isn't committed is kept
-rc.sh task wait <id>... [--told <id>[,<id>]]
+rc.sh task wait <id>... [--told <id>[,<id>]] [--starts <id>[,<id>]]
                               waits until one of them no longer runs (review, stuck, done, cancelled, or
                               stopped: its session is gone) and prints how it ended, at once when it has
                               already; ends by itself after almost 2 hours (TASK_WAIT); --told: waits for
-                              this one too, but if it's stuck now, only for what comes after that
+                              this one too, but if it's stuck now, only for what comes after that;
+                              a rollout that starts by itself after one of them is waited for too, and
+                              reported when it starts (--starts: also if it did before this command)
 EOF
 }
 
 # task_get <id> <field>, task_set <id> <field> <value>
 task_get() { [ -f "$TASKS/$1/$2" ] && printf '%s' "$(<"$TASKS/$1/$2")"; }
 task_set() { printf '%s\n' "$3" > "$TASKS/$1/$2.tmp" && mv "$TASKS/$1/$2.tmp" "$TASKS/$1/$2"; }
+task_unset() { rm -f "${TASKS:?}/${1:?}/${2:?}"; }
 task_there() { [[ "${1:-}" =~ ^[0-9]+$ ]] && [ -d "$TASKS/$1" ] || die "no task '${1:-}' (rc.sh task list all)"; }
 task_window() { echo "task~$1"; }
-task_dir() { echo "$TASK_TREES/$(task_get "$1" project)-$1"; }
+# Its worktree. A rollout has none: its folder is the project's own, which nothing here ever takes away.
+task_tree_dir() { echo "$TASK_TREES/$(task_get "$1" project)-$1"; }
+task_dir() { if is_rollout "$1"; then project_dir "$(task_get "$1" project)"; else task_tree_dir "$1"; fi; }
+is_rollout() { [ "$(task_get "$1" kind)" = rollout ]; }
 task_session_name() { echo "$(task_get "$1" project) #$1: $(task_get "$1" title)"; }
 
 # Its status, or `stopped`: it was running, and its session is gone (a restarted container, /exit).
@@ -651,16 +669,18 @@ task_waits_for() {
   for dep in $(task_get "$1" after); do [ "$(task_get "$dep" status)" = "done" ] || printf ' #%s' "$dep"; done
 }
 
-# Splits what add and edit get into opt_after, opt_base, opt_model, opt_effort and rest (the caller's
-# locals).
+# Splits what add and edit get into opt_after, opt_base, opt_model, opt_effort, opt_kind and rest (the
+# caller's locals).
 task_options() {
-  opt_after="" opt_base="" opt_model="" opt_effort="" rest=()
+  opt_after="" opt_base="" opt_model="" opt_effort="" opt_kind="" rest=()
   while [ $# -gt 0 ]; do
     case "$1" in
       --after) opt_after="${2:?--after needs an id}"; opt_after="${opt_after//[#,]/ }"; shift 2 ;;
       --base) opt_base="${2:?--base needs a branch}"; shift 2 ;;
       --model) opt_model="${2:?--model needs a model}"; shift 2 ;;
       --effort) opt_effort="${2:?--effort needs a level}"; shift 2 ;;
+      --rollout) opt_kind=rollout; shift ;;
+      --no-rollout) opt_kind=task; shift ;;
       --*) die "unknown option $1" ;;
       *) rest+=("$1"); shift ;;
     esac
@@ -678,12 +698,20 @@ task_options() {
 }
 
 task_add() {
-  local opt_after opt_base opt_model opt_effort rest project title details id
+  local opt_after opt_base opt_model opt_effort opt_kind rest project title details id from="${BUILDBOX_TASK:-}"
   task_options "$@"
   project="${rest[0]:?usage: rc.sh task add <project> <title> [details | -]}"
   title="${rest[1]:?usage: rc.sh task add <project> <title> [details | -]}" details="${rest[2]:-}"
   plain "$project"
   project_dir "$project" >/dev/null || die "no project '$project' in $WORK (rc.sh clone it first)"
+  if [ "$opt_kind" = rollout ] && [ -n "$from" ]; then
+    task_there "$from"
+    ! is_rollout "$from" || die "a rollout can't queue another one: add an ordinary task, which the user starts"
+    # What the task changed has to be in first, whatever else it comes after.
+    [[ " $opt_after " == *" $from "* ]] || opt_after="${opt_after:+$opt_after }$from"
+    # The branch the task's pull request goes to is the one to roll out.
+    [ -n "$opt_base" ] || [ "$project" != "$(task_get "$from" project)" ] || opt_base="$(task_get "$from" base)"
+  fi
   [ "$details" = - ] && details="$(cat)"
   # The lock is held until this shell ends, so two tasks added at once don't get one id.
   exec 8>"$STATE/tasks.lock"; flock 8
@@ -694,28 +722,55 @@ task_add() {
   task_set "$id" order "$id"; task_set "$id" after "$opt_after"; task_set "$id" base "$opt_base"
   task_set "$id" model "$opt_model"; task_set "$id" effort "$opt_effort"
   task_set "$id" created "$(date '+%F %H:%M')"
+  [ "$opt_kind" != rollout ] || task_set "$id" kind rollout
   task_set "$id" status queued
   echo "#$id queued for $project: $title"
+  ! is_rollout "$id" || rollout_says "$id"
 }
 
 task_edit() {
-  local id="$1" opt_after opt_base opt_model opt_effort rest; shift
+  local id="$1" opt_after opt_base opt_model opt_effort opt_kind rest; shift
   task_options "$@"
-  [ -n "${rest[0]:-}" ] || die "usage: rc.sh task edit <id> <title> [details | -] [--after ...] [--base ...] [--model ...] [--effort ...]"
+  [ -n "${rest[0]:-}" ] || die "usage: rc.sh task edit <id> <title> [details | -] [--after ...] [--base ...] [--model ...] [--effort ...] [--rollout | --no-rollout]"
+  [ "${rest[1]:-}" != - ] || rest[1]="$(cat)"
+  # Locked, so the supervisor doesn't start it halfway through.
+  exec 8>"$STATE/tasks.lock"; flock 8
+  if [ "$opt_kind" = "$(is_rollout "$id" && echo rollout || echo task)" ]; then opt_kind=""; fi
+  [ -z "$opt_kind" ] || task_may_change_kind "$id"
   task_set "$id" title "${rest[0]//$'\n'/ }"
-  case "${rest[1]:-}" in "") ;; -) task_set "$id" details "$(cat)" ;; *) task_set "$id" details "${rest[1]}" ;; esac
+  [ -z "${rest[1]:-}" ] || task_set "$id" details "${rest[1]}"
   [ -z "$opt_after" ] || task_set "$id" after "$opt_after"
   [ -z "$opt_base" ] || task_set "$id" base "$opt_base"
   [ -z "$opt_model" ] || task_set "$id" model "$opt_model"
   [ -z "$opt_effort" ] || task_set "$id" effort "$opt_effort"
+  [ -z "$opt_kind" ] || task_change_kind "$id" "$opt_kind"
   echo "#$id changed"
+  ! is_rollout "$id" || [ "$(task_get "$id" status)" != queued ] || rollout_says "$id"
+}
+
+# Only a session the user talks to makes a task a rollout, or the other way round: never a task's own.
+task_may_change_kind() {
+  local state; state="$(task_state "$1")"
+  [ -z "${BUILDBOX_TASK:-}" ] || die "a task's session can't change whether a task is a rollout: that's the user's choice"
+  case "$state" in running|done|cancelled) die "#$1 is $state" ;; esac
+}
+
+# The other kind runs in another folder, where Claude Code doesn't find the conversation: it begins anew.
+task_change_kind() {
+  local field
+  stop_window "$(task_window "$1")"
+  for field in began session held; do task_unset "$1" "$field"; done
+  task_drop_tree "$1" || echo "$(task_tree_dir "$1") is kept, as it has work that isn't committed or pushed"
+  task_set "$1" kind "$2"
+  [ "$(task_get "$1" status)" = queued ] || task_set "$1" status queued
 }
 
 # task_line <id> <state>: a task in one line.
 task_line() {
-  local note after; note="$(task_get "$1" note)" after="$(task_waits_for "$1")"
-  printf '#%-4s %-9s %-24s %s%s%s\n' "$1" "$2" "$(task_get "$1" project)" "$(task_get "$1" title)" \
-    "${after:+ (after${after})}" "${note:+ | ${note%%$'\n'*}}"
+  local note after kind=""; note="$(task_get "$1" note)" after="$(task_waits_for "$1")"
+  if is_rollout "$1"; then kind="$(rollout_held "$1")"; kind=" (rollout${kind:+: $kind})"; fi
+  printf '#%-4s %-9s %-24s %s%s%s%s\n' "$1" "$2" "$(task_get "$1" project)" "$(task_get "$1" title)" \
+    "$kind" "${after:+ (after${after})}" "${note:+ | ${note%%$'\n'*}}"
 }
 
 task_list() {
@@ -732,23 +787,29 @@ task_show() {
   local id="$1" f value
   echo "#$id $(task_get "$id" title)"
   echo "status: $(task_state "$id")"
-  for f in project after base model effort branch created started ended note; do
+  value="$(rollout_held "$id")"; [ -z "$value" ] || echo "not started: $value"
+  for f in project kind after base model effort branch created started ended note; do
     value="$(task_get "$id" "$f")"; [ -n "$value" ] && echo "$f: $value"
   done
   [ -d "$(task_dir "$id")" ] && echo "folder: $(task_dir "$id")"
   printf '\n%s\n' "$(task_get "$id" details)"
 }
 
+# The default branch on origin of the repo in a folder.
+origin_default() {
+  git -C "$1" ls-remote --symref origin HEAD 2>/dev/null | sed -n 's#^ref: refs/heads/\(.*\)\tHEAD$#\1#p'
+}
+
 # Its worktree, from the newest commit on origin of the branch its project's folder is on (as `add`
 # does), or of the default branch when that one isn't on origin.
 task_tree() {
   local id="$1" src="$2" dir base branch slug
-  dir="$(task_dir "$id")" base="$(task_get "$id" base)"
+  dir="$(task_tree_dir "$id")" base="$(task_get "$id" base)"
   [ -d "$dir" ] && return 0
   if [ -z "$base" ]; then
     base="$(git -C "$src" symbolic-ref -q --short HEAD)"
     if [ -z "$base" ] || ! git -C "$src" ls-remote --exit-code --heads origin "$base" >/dev/null 2>&1; then
-      base="$(git -C "$src" ls-remote --symref origin HEAD 2>/dev/null | sed -n 's#^ref: refs/heads/\(.*\)\tHEAD$#\1#p')"
+      base="$(origin_default "$src")"
     fi
     [ -n "$base" ] || die "#$id: can't tell which branch of $src to start from (--base)"
   fi
@@ -764,8 +825,118 @@ task_tree() {
   task_set "$id" base "$base"; task_set "$id" branch "$branch"
 }
 
+# A rollout in the queue that the supervisor starts, now or once what it comes after is done: only in a
+# project that the box's owner has put in state/rollouts.
+starts_itself() {
+  is_rollout "$1" && [ "$(task_get "$1" status)" = queued ] &&
+    grep -qxF -- "$(task_get "$1" project)" "$STATE/rollouts" 2>/dev/null
+}
+
+# Why a rollout is still in the queue; nothing when it's only for the tasks it comes after.
+rollout_held() {
+  is_rollout "$1" && [ "$(task_get "$1" status)" = queued ] || return 0
+  if ! starts_itself "$1"; then echo "not by itself, as state/rollouts doesn't have $(task_get "$1" project)"
+  elif [ -z "$(task_waits_for "$1")" ] && [ -f "$TASKS/$1/held" ]; then echo "waits, as $(task_get "$1" held)"; fi
+}
+
+rollout_says() {
+  local waits; waits="$(task_waits_for "$1")"
+  if ! starts_itself "$1"; then
+    echo "it's a rollout, but waits for \`task start\`: the box's owner hasn't put $(task_get "$1" project) in state/rollouts"
+  elif [ -n "$waits" ]; then echo "it's a rollout: it starts by itself once$waits is done"
+  else echo "it's a rollout: it starts by itself, now"; fi
+}
+
+# The rollouts that come after one of these tasks, still to start by themselves or not finished.
+rollouts_after() {
+  local f id dep
+  for f in "$TASKS"/*/kind; do
+    [ -f "$f" ] || continue
+    id="$(basename "$(dirname "$f")")"
+    is_rollout "$id" || continue
+    case "$(task_get "$id" status)" in queued) starts_itself "$id" || continue ;; running|stuck) ;; *) continue ;; esac
+    for dep in $(task_get "$id" after); do
+      [[ " $* " == *" $dep "* ]] && { echo "$id"; break; }
+    done
+  done
+}
+
+# Why a project's folder is no place to roll out from, or nothing: other sessions work in it too, and
+# what they left there must not get lost, nor go live. A submodule that is only behind (a pull without
+# `submodule update`) is fine: what it has is part of the commit it's moved to.
+folder_unfit() {
+  local dir="$1" base="$2" now subs
+  now="$(git -C "$dir" symbolic-ref -q --short HEAD)"
+  [ "$now" = "$base" ] || { echo "$dir is on ${now:-no branch}, not on $base"; return; }
+  [ -z "$(git -C "$dir" status --porcelain --ignore-submodules=all 2>&1)" ] || { echo "$dir has local changes"; return; }
+  [ -z "$(git -C "$dir" rev-list "origin/$base..HEAD" 2>/dev/null)" ] || { echo "$dir has commits that aren't on origin"; return; }
+  # shellcheck disable=SC2016  # each submodule's own shell expands it
+  subs="$(git -C "$dir" submodule --quiet foreach --recursive '
+    if [ -n "$(git status --porcelain --ignore-submodules=all)" ]; then echo "$displaypath"
+    elif [ "$(git rev-parse HEAD)" != "$sha1" ]; then
+      git cat-file -e "$sha1^{commit}" 2>/dev/null || timeout 60 git fetch -q origin 2>/dev/null
+      git merge-base --is-ancestor HEAD "$sha1" 2>/dev/null || echo "$displaypath"
+    fi' 2>/dev/null)" || { echo "a submodule of $dir can't be read"; return; }
+  [ -z "$subs" ] || echo "$dir has local changes in ${subs//$'\n'/, }"
+}
+
+# Brings a rollout's folder up to date with origin, or says why not and leaves the work in it alone.
+rollout_folder() {
+  local id="$1" dir="$2" base why
+  base="$(task_get "$id" base)"
+  if [ -z "$base" ]; then
+    base="$(origin_default "$dir")"
+    [ -n "$base" ] || die "#$id: can't tell which branch of $dir to roll out (--base)"
+    task_set "$id" base "$base"
+  fi
+  why="$(folder_unfit "$dir" "$base")"; [ -z "$why" ] || die "#$id: $why"
+  timeout 120 git -C "$dir" fetch -q origin "+refs/heads/$base:refs/remotes/origin/$base" 2>/dev/null ||
+    die "#$id: fetching $base of $dir failed"
+  # By itself git refuses to write over local changes, but not over a file it ignores (a .env).
+  git -C "$dir" merge -q --ff-only --no-overwrite-ignore "origin/$base" >/dev/null 2>&1 ||
+    die "#$id: $dir can't be moved forward to origin/$base"
+  timeout 600 git -C "$dir" submodule --quiet update --init --recursive >/dev/null 2>&1 ||
+    die "#$id: updating the submodules of $dir failed"
+}
+
+# Never two rollouts at once in one folder. One that is stuck or stopped is only halfway.
+rollout_alone() {
+  local id="$1" dir="$2" other
+  for other in $(task_ids); do
+    [ "$other" != "$id" ] && is_rollout "$other" && [ "$(task_dir "$other")" = "$dir" ] || continue
+    case "$(task_get "$other" status)" in
+      running|stuck) die "#$id: rollout #$other of the same project is $(task_state "$other")" ;;
+    esac
+  done
+}
+
+rollout_due() {
+  starts_itself "$1" && [ -z "$(task_waits_for "$1")" ] || return 1
+  [ ! -f "$TASKS/$1/held" ] || [ $(($(date +%s) - $(stat -c %Y "$TASKS/$1/held"))) -ge "$ROLLOUT_EVERY" ]
+}
+
+# The supervisor's: starts the rollouts whose turn it is. Why one can't start goes in `held`, and it's
+# tried again. In the background, as a fetch can take long; if the queue is locked, at the next check.
+start_rollouts() {
+  local f id why due=0
+  for f in "$TASKS"/*/kind; do
+    [ -f "$f" ] && rollout_due "$(basename "$(dirname "$f")")" && { due=1; break; }
+  done
+  [ "$due" = 1 ] || return 0
+  (
+    flock -n 8 || exit 0
+    for id in $(task_ids); do
+      rollout_due "$id" || continue
+      if why="$( (task_start "$id") 2>&1 )"; then log "$(task_window "$id"): a rollout, started by itself"; continue; fi
+      why="${why##*$'\n'}"; why="${why#"#$id: "}"
+      [ "$why" = "$(task_get "$id" held)" ] || log "$(task_window "$id"): a rollout that can't start yet: $why"
+      task_set "$id" held "$why"
+    done
+  ) 8>"$STATE/tasks.lock" &
+}
+
 task_start() {
-  local id="$1" src waits other running=0
+  local id="$1" src waits other how="from" running=0
   if has_window "$(task_window "$id")"; then
     task_status "$id" running ""; echo "#$id is already open in the Claude app"; return 0
   fi
@@ -775,40 +946,54 @@ task_start() {
   [ "$running" -lt "$TASKS_MAX" ] || die "#$id: $running tasks run already, the most at once (TASKS_MAX)"
   logged_in || die "Claude Code isn't logged in (rc.sh login)"
   src="$(project_dir "$(task_get "$id" project)")" || die "#$id: no project '$(task_get "$id" project)' in $WORK"
-  task_tree "$id" "$src"
+  if is_rollout "$id"; then
+    how="in $src, on"
+    rollout_alone "$id" "$src"
+    # One that goes on finds the folder as it left it, which may be halfway through something.
+    [ -e "$TASKS/$id/began" ] || rollout_folder "$id" "$src" 8>&-
+  else task_tree "$id" "$src"; fi
   trust "$(task_dir "$id")"
   [ -f "$TASKS/$id/session" ] || task_set "$id" session "$(cat /proc/sys/kernel/random/uuid)"
   task_set "$id" started "$(date '+%F %H:%M')"
   open_window "$(task_window "$id")" task-run "$id" 8>&- || die "#$id: tmux couldn't open its window"
+  task_unset "$id" held
   task_status "$id" running ""
-  echo "#$id started from $(task_get "$id" base), in the Claude app as '$(task_session_name "$id")'"
+  echo "#$id started $how $(task_get "$id" base), in the Claude app as '$(task_session_name "$id")'"
 }
 
 # What runs in a task's window: its project's setup the first time, then its session. Started again,
 # the session goes on where it was. When it ends, so does the window.
 task_run() {
-  local id="$1" dir prompt rcsh extra="" began model effort options=()
-  dir="$(task_dir "$id")" rcsh="$(entry)"; cd "$dir" || exit 1
+  local id="$1" dir prompt rcsh extra="" began model effort options=() told=claude-task.md place again=""
+  dir="$(task_dir "$id")" rcsh="$(entry)"; cd "${dir:?}" || exit 1
+  export BUILDBOX_TASK="$id"
+  place="Branch: $(task_get "$id" branch), from origin/$(task_get "$id" base), which is also where a pull request goes."
+  if is_rollout "$id"; then
+    told=claude-rollout.md
+    place="It's the project's own folder, on $(task_get "$id" base), at commit $(git rev-parse --short HEAD) as you start."
+    again=" Look first at the state of the folder and at what is live already. Nobody approved anything meanwhile."
+  fi
   model="$(task_get "$id" model)" effort="$(task_get "$id" effort)"
   [ -z "$model" ] || options+=(--model "$model")
   [ -z "$effort" ] || options+=(--effort "$effort")
   if [ -e "$TASKS/$id/began" ]; then
     began=$SECONDS
     "$CLAUDE_BIN" --resume "$(task_get "$id" session)" --remote-control "$(task_session_name "$id")" "${options[@]}" \
-      "Task #$id was started again. Go on where you left off; '$rcsh task show $id' has the task as it is now."
+      "Task #$id was started again. Go on where you left off; '$rcsh task show $id' has the task as it is now.$again"
     # Gone at once: there was no such conversation (it ended before its first turn), so a new one.
     if [ $((SECONDS - began)) -ge 20 ]; then log "$(task_window "$id"): its session ended"; return 0; fi
     task_set "$id" session "$(cat /proc/sys/kernel/random/uuid)"
-  else
+    ! is_rollout "$id" || extra="An earlier session began this rollout and is gone. Find out how far it got before you do anything."
+  elif ! is_rollout "$id"; then
     (setup "$dir") || extra="Setting up this folder failed (its .buildbox/setup.sh or npm): see what's missing first."
   fi
   touch "$TASKS/$id/began"
-  prompt="$(cat "$BOX/claude-task.md"; [ "$CONFIG" = "$BOX" ] || cat "$CONFIG/claude-task.md" 2>/dev/null)"
+  prompt="$(cat "$BOX/$told"; [ "$CONFIG" = "$BOX" ] || cat "$CONFIG/claude-task.md" 2>/dev/null)"
   prompt="$(fill "$prompt" "$id")
 
 # Task #$id: $(task_get "$id" title)
 
-Project: $(task_get "$id" project). Folder: $dir. Branch: $(task_get "$id" branch), from origin/$(task_get "$id" base), which is also where a pull request goes.
+Project: $(task_get "$id" project). Folder: $dir. $place
 ${extra:+$extra
 }
 $(task_get "$id" details)"
@@ -820,7 +1005,7 @@ $(task_get "$id" details)"
 # Takes a task's worktree away when nothing in it would be lost: git refuses one with changes, and its
 # branch stays. Git never takes one with submodules away by itself, so for those it's checked here.
 task_drop_tree() {
-  local dir src; dir="$(task_dir "$1")"
+  local dir src; dir="$(task_tree_dir "$1")"
   [ -d "$dir" ] || return 0
   src="$(project_dir "$(task_get "$1" project)")" || return 1
   git -C "$src" worktree remove "$dir" 2>/dev/null && return 0
@@ -844,7 +1029,7 @@ tidy_tasks() {
     [ "$(task_get "$id" tidied)" != yes ] && [ $((now - $(stat -c %Y "${dir}status"))) -ge "$TASK_LINGER" ] || continue
     stop_window "$(task_window "$id")"
     [ "$status" = review ] || task_drop_tree "$id" ||
-      log "$(task_window "$id"): $(task_dir "$id") kept: it has work that isn't committed or pushed"
+      log "$(task_window "$id"): $(task_tree_dir "$id") kept: it has work that isn't committed or pushed"
     task_set "$id" tidied yes
   done
 }
@@ -854,20 +1039,23 @@ task_cancel() {
   stop_window "$(task_window "$1")"
   task_status "$1" cancelled ""
   if task_drop_tree "$1"; then echo "#$1 cancelled"
-  else echo "#$1 cancelled; $(task_dir "$1") is kept, as it has work that isn't committed or pushed"; fi
+  else echo "#$1 cancelled; $(task_tree_dir "$1") is kept, as it has work that isn't committed or pushed"; fi
 }
 
 # Waits until one of the tasks no longer runs, and prints how it ended. The session that started them
 # runs this in the background: Claude Code wakes a session when its background command exits. It only
 # reads the queue. A stuck one that the user has been told about (--told) counts as running until its
 # status is written again: once answered it goes on, and how that ends is news. When it was written is
-# read before what it says, or a task that goes on in between would look stuck anew.
+# read before what it says, or a task that goes on in between would look stuck anew. Nobody is there when
+# a rollout starts by itself, so that is news too: of the ones given, and of those after one of them.
 task_wait() {
-  local ids=() told="" id state written ended running stuck end usage="usage: rc.sh task wait <id>... [--told <id>[,<id>]]"
-  local -A seen=()
+  local ids=() told="" id state written ended running stuck queued new end
+  local usage="usage: rc.sh task wait <id>... [--told <id>[,<id>]] [--starts <id>[,<id>]]"
+  local -A seen=() starts=()
   while [ $# -gt 0 ]; do
     case "$1" in
       --told) told+=" ${2:?--told needs an id}"; shift 2 ;;
+      --starts) new="${2:?--starts needs an id}"; for id in ${new//[#,]/ }; do ids+=("$id"); starts[$id]=1; done; shift 2 ;;
       --*) die "unknown option $1" ;;
       *) ids+=("${1#\#}"); shift ;;
     esac
@@ -882,10 +1070,17 @@ task_wait() {
   mapfile -t ids < <(printf '%s\n' "${ids[@]}" | awk '!had[$0]++')
   end=$((SECONDS + TASK_WAIT))
   while :; do
-    ended="" running="" stuck=""
+    ended="" running="" stuck="" queued=""
+    # One may be queued, freed and started all since the last look.
+    for id in $(rollouts_after "${ids[@]}"); do
+      [[ " ${ids[*]} " == *" $id "* ]] || { ids+=("$id"); starts[$id]=1; }
+    done
     for id in "${ids[@]}"; do
       written="$(stat -c %y "$TASKS/$id/status")"; state="$(task_state "$id")"
-      if [ "$state" = running ]; then running+=" $id"
+      if [ "$state" = running ]; then
+        [ -z "${starts[$id]:-}" ] || ended+="$(task_line "$id" started)"$'\n'
+        running+=" $id"
+      elif starts_itself "$id"; then starts[$id]=1; queued+=",$id"
       elif [ "$state" = stuck ]; then
         [ "${seen[$id]:-}" = "$written" ] || ended+="$(task_line "$id" "$state")"$'\n'
         stuck+=",$id"
@@ -894,8 +1089,27 @@ task_wait() {
     [ -z "$ended" ] && [ "$SECONDS" -lt "$end" ] || break
     sleep "$CHECK_EVERY"
   done
-  if [ -n "$ended" ]; then printf '%s' "$ended"; else echo "nothing new in $((TASK_WAIT / 60)) minutes"; fi
-  [ -z "$running$stuck" ] || echo "to wait for the rest: $(entry) task wait$running${stuck:+ --told ${stuck#,}}"
+  if [ -n "$ended" ]; then printf '%s' "$ended"; else
+    echo "nothing new in $((TASK_WAIT / 60)) minutes"
+    for id in ${queued//,/ }; do [ -z "$(rollout_held "$id")" ] || task_line "$id" queued; done
+  fi
+  [ -z "$running$stuck$queued" ] ||
+    echo "to wait for the rest: $(entry) task wait$running${stuck:+ --told ${stuck#,}}${queued:+ --starts ${queued#,}}"
+}
+
+# What whoever marks a task as done should know: a rollout's folder that isn't as others need it, and
+# the rollouts that start now (not for a task's own session, which ends here).
+task_done_says() {
+  local id why
+  if is_rollout "$1"; then
+    why="$(folder_unfit "$(task_dir "$1")" "$(task_get "$1" base)")"
+    [ -z "$why" ] || echo "but $why: a rollout leaves its folder clean and on its branch, so see to what is yours"
+  fi
+  [ -z "${BUILDBOX_TASK:-}" ] || return 0
+  for id in $(rollouts_after "$1"); do
+    ! starts_itself "$id" || [ -n "$(task_waits_for "$id")" ] ||
+      echo "rollout #$id ($(task_get "$id" project): $(task_get "$id" title)) starts by itself now; to hear when: $(entry) task wait --starts $id"
+  done
 }
 
 task_command() {
@@ -919,7 +1133,9 @@ task_command() {
       exec 8>"$STATE/tasks.lock"; flock 8
       for id in "$@"; do id="${id#\#}"; (task_there "$id"; task_start "$id") || failed=1; done
       return "$failed" ;;
-    review|stuck|done) task_status "$id" "$what" "${*:2}"; echo "#$id: $what" ;;
+    review|stuck|done)
+      task_status "$id" "$what" "${*:2}"; echo "#$id: $what"
+      [ "$what" != "done" ] || task_done_says "$id" ;;
     cancel) task_cancel "$id" ;;
   esac
 }
@@ -965,7 +1181,7 @@ case "${1:-}" in
       if [ "$UPDATE_EVERY" -gt 0 ] && [ $((SECONDS - last_update)) -ge "$UPDATE_EVERY" ]; then
         last_update=$SECONDS; update
       fi
-      keep_installing; ensure; tidy_tasks; check_alerts; trim_log
+      keep_installing; ensure; tidy_tasks; start_rollouts; check_alerts; trim_log
       sleep "$CHECK_EVERY" & wait $!
     done
     ;;
