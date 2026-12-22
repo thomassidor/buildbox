@@ -381,7 +381,7 @@ test_task() {
 }
 
 # Rollouts: they start by themselves, in the project's own folder, and never at the cost of work in it.
-# shellcheck disable=SC2317  # its helpers are called through check and eventually
+# shellcheck disable=SC2317,SC2329  # its helpers are called through check and eventually
 test_rollout() {
   local dir="$STATE_DIR/tasks" web="$WORK/web2" src="$T/src/web2" a b c d e f waiter pin
   # add <arguments of task add>: its id. As `as <id> add ...`, from that task's session.
