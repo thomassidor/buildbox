@@ -410,6 +410,7 @@ test_task() {
 }
 
 # A session's name in the app: with the number first, and DONE once the task is, when nothing is in the way.
+# shellcheck disable=SC2317,SC2329  # its helpers are called through check and eventually
 test_names() {
   local dir="$STATE_DIR/tasks" id name window
   sent() { [ "$(tail -n 1 "$T/box-sent")" = "$1" ]; }
