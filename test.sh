@@ -447,6 +447,7 @@ test_task() {
 }
 
 # The optional rules of task-rules/, which TASK_RULES turns on: for ordinary tasks, not for rollouts.
+# shellcheck disable=SC2317,SC2329  # its helpers are called through check and eventually
 test_rules() {
   local a b c ask="Ask before you begin" merge="Merge your own pull request" whole="Do the whole job"
   add() { rc task add "$@" | sed -n 's/^#\([0-9]*\) queued.*/\1/p'; }

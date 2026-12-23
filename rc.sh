@@ -1112,7 +1112,7 @@ mcp_settings() {
 # What runs in a task's window: its project's setup the first time, then its session. Started again,
 # the session goes on where it was. When it ends, so does the window.
 task_run() {
-  local id="$1" dir prompt rcsh extra="" began model effort options=() told=claude-task.md place again="" mcp rule rules=""
+  local id="$1" dir prompt rcsh extra="" began model effort options=() told=claude-task.md place again="" mcp rule told_too=""
   dir="$(task_dir "$id")" rcsh="$(entry)"; cd "${dir:?}" || exit 1
   export BUILDBOX_TASK="$id"
   place="Branch: $(task_get "$id" branch), from origin/$(task_get "$id" base), which is also where a pull request goes."
@@ -1141,9 +1141,9 @@ task_run() {
   fi
   touch "$TASKS/$id/began"
   # The rules are for ordinary tasks: what a rollout may do is all in its own file.
-  is_rollout "$id" || rules="$(task_rules)" || exit 1
+  is_rollout "$id" || told_too="$(task_rules)" || exit 1
   prompt="$(cat "$BOX/$told"
-    while read -r rule; do [ -z "$rule" ] || { echo; cat "$rule"; }; done <<< "$rules"
+    while read -r rule; do [ -z "$rule" ] || { echo; cat "$rule"; }; done <<< "$told_too"
     [ "$CONFIG" = "$BOX" ] || cat "$CONFIG/claude-task.md" 2>/dev/null)"
   prompt="$(fill "$prompt" "$id")
 
