@@ -446,6 +446,40 @@ test_task() {
   check "it has them too" test "$(sed -n '/^--session-id$/,$p' "$T/task-args" | grep -xcE -- '--model|opus|--effort|max')" = 4
 }
 
+# The optional rules of task-rules/, which TASK_RULES turns on: for ordinary tasks, not for rollouts.
+# shellcheck disable=SC2317,SC2329  # its helpers are called through check and eventually
+test_rules() {
+  local a b c ask="Ask before you begin" merge="Merge your own pull request" whole="Do the whole job"
+  add() { rc task add "$@" | sed -n 's/^#\([0-9]*\) queued.*/\1/p'; }
+  told() { grep -qF -- "$1" "$T/task-args"; }
+  not() { ! "$@"; }
+  line() { grep -nF -m 1 -- "$1" "$T/task-args" | cut -d: -f1; }
+  make_repo ruled; rc clone "$T/src/ruled" >/dev/null 2>&1
+  echo "What this box adds" > "$BOX_CONFIG/claude-task.md"
+  a="$(add ruled "Without rules")" b="$(add ruled "With rules" "its details")" c="$(add ruled "Live" --rollout)"
+  : > "$T/task-args"; rc task start "$a" >/dev/null 2>&1
+  eventually "a task starts" told "# Task #$a: Without rules"
+  check "without TASK_RULES, it's told none of the rules" not grep -qE "$ask|$merge|$whole" "$T/task-args"
+  : > "$T/task-args"
+  check "a rule that isn't there is refused" bash -c "TASK_RULES='ask-first mrege' bash '$RC' task start $b 2>&1 | grep -q \"has 'mrege', which isn't one of: ask-first merge whole-job\""
+  check "and so is one outside task-rules" not env TASK_RULES=../claude-task bash "$RC" task start "$b"
+  check "and the task doesn't start" test "$(rc task show "$b" | sed -n 's/^status: //p')" = queued
+  env TASK_RULES="ask-first, merge" bash "$RC" task start "$b" >/dev/null 2>&1
+  eventually "with two of them, it starts" told "# Task #$b: With rules"
+  check "told the first" told "$ask"
+  check "and the second" told "$merge"
+  check "but not the third" not told "$whole"
+  check "with nothing left to fill in" not told "{{"
+  check "after what every task is told, before what the settings folder adds" \
+    test "$(line 'You are working on one task')" -lt "$(line "$ask")" -a "$(line "$merge")" -lt "$(line 'What this box adds')"
+  : > "$T/task-args"; env TASK_RULES="ask-first merge whole-job" bash "$RC" task start "$c" >/dev/null 2>&1
+  eventually "a rollout starts" told "# Task #$c: Live"
+  check "without the rules" not grep -qE "$ask|$merge|$whole" "$T/task-args"
+  check "but with what the settings folder adds" told "What this box adds"
+  rm "$BOX_CONFIG/claude-task.md"
+  for a in "$a" "$b" "$c"; do rc task cancel "$a" >/dev/null 2>&1; done
+}
+
 # A session's name in the app: with the number first, and DONE once the task is, when nothing is in the way.
 # shellcheck disable=SC2317,SC2329  # its helpers are called through check and eventually
 test_names() {
@@ -880,7 +914,7 @@ test_submodule() {
 # .github/workflows/test.yml has to name them all: `1/3` is refused once there aren't three.
 PARTS=(
   "help harness supervise clone add service remove task rollout"
-  "backoff fixes folders names kept startup"
+  "backoff fixes folders names kept startup rules"
   "alerts install update submodule setup"
 )
 ALL="${PARTS[*]}"

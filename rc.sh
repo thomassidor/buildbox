@@ -62,6 +62,7 @@ HEALTHY_AFTER="${HEALTHY_AFTER:-60}"   # seconds a run must last to count as up,
 ALERT_AFTER="${ALERT_AFTER:-900}"      # seconds something keeps failing before an alert goes out
 INSTALL_EVERY="${INSTALL_EVERY:-300}"  # seconds between tries to install tmux, Claude Code and gh
 TASKS_MAX="${TASKS_MAX:-3}"            # tasks whose sessions may run at the same time
+TASK_RULES="${TASK_RULES:-}"           # what else ordinary tasks are told: names in task-rules/, with spaces between
 ROLLOUT_EVERY="${ROLLOUT_EVERY:-60}"   # seconds between tries to start a rollout that couldn't start
 TASK_LINGER="${TASK_LINGER:-60}"       # seconds a finished task's session stays open after its last message
 TASK_BUSY="${TASK_BUSY:-3600}"         # the same for one that is still at work, or has a question open
@@ -185,7 +186,8 @@ open_window() {
   local cmd
   # A tmux window gets the tmux server's environment, not ours, so the settings go along.
   printf -v cmd '%q ' env "HOME=$HOME" "WORK=$WORK" "STATE=$STATE" "BOX_HOME=$BOX_HOME" "BOX_CONFIG=$CONFIG" \
-    "CLAUDE_BIN=$CLAUDE_BIN" "TMUX_SESSION=$TMUX_SESSION" "HEALTHY_AFTER=$HEALTHY_AFTER" "SETUP_PORT=$SETUP_PORT" bash "$BOX/rc.sh" "$2" "$3"
+    "CLAUDE_BIN=$CLAUDE_BIN" "TMUX_SESSION=$TMUX_SESSION" "HEALTHY_AFTER=$HEALTHY_AFTER" "SETUP_PORT=$SETUP_PORT" \
+    "TASK_RULES=$TASK_RULES" bash "$BOX/rc.sh" "$2" "$3"
   # `=` and `:` name the session exactly: a bare name can also mean a window called that.
   if tmux has-session -t "=$TMUX_SESSION" 2>/dev/null; then
     tmux new-window -d -t "=$TMUX_SESSION:" -n "$1" "$cmd"
@@ -710,7 +712,8 @@ rc.sh task edit <id> <title> [details | -] [--after ...] [--base ...] [--model .
                               queue (its session is closed); --no-rollout: an ordinary task again
 rc.sh task next <id>          to the front of the queue
 rc.sh task start <id>...      starts it as a Claude Code session of its own, or goes on with one that is
-                              stopped, stuck or in review; at most 3 run at once (TASKS_MAX)
+                              stopped, stuck or in review; at most 3 run at once (TASKS_MAX);
+                              TASK_RULES has the rules it follows besides (README.md: ask-first, merge, whole-job)
 rc.sh task review <id> [note] its work waits for a review (a pull request)
 rc.sh task stuck <id> [note]  it needs an answer
 rc.sh task done <id> [note]   it's finished: its session, "#<id>: <project>: <title>" in the Claude app,
@@ -1048,6 +1051,18 @@ start_rollouts() {
   ) 8>"$STATE/tasks.lock" &
 }
 
+# task_rules: the files of the rules TASK_RULES turns on, one a line. A name that isn't there is an error: a
+# task would otherwise go on without a rule the user counts on, such as asking before it begins.
+task_rules() {
+  local rule rules
+  read -ra rules <<< "${TASK_RULES//,/ }"
+  for rule in "${rules[@]}"; do
+    [[ "$rule" =~ ^[a-z-]+$ ]] && [ -f "$BOX/task-rules/$rule.md" ] ||
+      die "TASK_RULES has '$rule', which isn't one of: $(cd "$BOX/task-rules" && echo *.md | sed 's/\.md//g')"
+    echo "$BOX/task-rules/$rule.md"
+  done
+}
+
 task_start() {
   local id="$1" src waits other how="from" running=0
   if has_window "$(task_window "$id")"; then
@@ -1066,7 +1081,7 @@ task_start() {
     rollout_alone "$id" "$src"
     # One that goes on finds the folder as it left it, which may be halfway through something.
     [ -e "$TASKS/$id/began" ] || rollout_folder "$id" "$src" 8>&-
-  else task_tree "$id" "$src"; fi
+  else task_rules >/dev/null; task_tree "$id" "$src"; fi
   trust "$(task_dir "$id")"
   [ -f "$TASKS/$id/session" ] || task_set "$id" session "$(cat /proc/sys/kernel/random/uuid)"
   task_set "$id" started "$(date '+%F %H:%M')"
@@ -1097,7 +1112,7 @@ mcp_settings() {
 # What runs in a task's window: its project's setup the first time, then its session. Started again,
 # the session goes on where it was. When it ends, so does the window.
 task_run() {
-  local id="$1" dir prompt rcsh extra="" began model effort options=() told=claude-task.md place again="" mcp
+  local id="$1" dir prompt rcsh extra="" began model effort options=() told=claude-task.md place again="" mcp rule told_too=""
   dir="$(task_dir "$id")" rcsh="$(entry)"; cd "${dir:?}" || exit 1
   export BUILDBOX_TASK="$id"
   place="Branch: $(task_get "$id" branch), from origin/$(task_get "$id" base), which is also where a pull request goes."
@@ -1125,7 +1140,11 @@ task_run() {
     (setup "$dir") || extra="Setting up this folder failed (its .buildbox/setup.sh or npm): see what's missing first."
   fi
   touch "$TASKS/$id/began"
-  prompt="$(cat "$BOX/$told"; [ "$CONFIG" = "$BOX" ] || cat "$CONFIG/claude-task.md" 2>/dev/null)"
+  # The rules are for ordinary tasks: what a rollout may do is all in its own file.
+  is_rollout "$id" || told_too="$(task_rules)" || exit 1
+  prompt="$(cat "$BOX/$told"
+    while read -r rule; do [ -z "$rule" ] || { echo; cat "$rule"; }; done <<< "$told_too"
+    [ "$CONFIG" = "$BOX" ] || cat "$CONFIG/claude-task.md" 2>/dev/null)"
   prompt="$(fill "$prompt" "$id")
 
 # Task #$id: $(task_get "$id" title)
