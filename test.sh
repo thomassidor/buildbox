@@ -890,7 +890,12 @@ test_submodule() {
   echo state/ > "$priv/.gitignore"; git -C "$priv" add -A && git -C "$priv" commit -qm one
   git clone -q --recurse-submodules "$priv" "$base" 2>/dev/null
   echo "# two" >> "$pub/rc.sh"; git -C "$pub" commit -qam two
-  git -C "$priv/buildbox" pull -q origin main 2>/dev/null; git -C "$priv" commit -qam two
+  git -C "$priv/buildbox" pull -q origin main 2>/dev/null
+  # Its entry, as in README.md, with a setting.
+  # shellcheck disable=SC2016  # it has to arrive as it's written
+  printf '%s\n' '#!/usr/bin/env bash' 'here="$(cd "$(dirname "$0")" && pwd)"' 'export TASKS_MAX=7' \
+    'BOX_CONFIG="$here" exec bash "$here/buildbox/rc.sh" "$@"' > "$priv/rc.sh"
+  chmod +x "$priv/rc.sh"; git -C "$priv" add rc.sh; git -C "$priv" commit -qam two
   echo local >> "$base/buildbox/claude-user.md"
   mkdir -p "$base/state"; echo "https://alerts.example/topic" > "$base/state/alert-url"; : > "$T/sent"
   # shellcheck disable=SC2030,SC2031
@@ -902,6 +907,7 @@ test_submodule() {
     git -C "$base/buildbox" checkout -q -- .
     eventually "once they're gone it's moved" bash -c "[ \$(git -C '$base/buildbox' rev-parse HEAD) = \$(git -C '$pub' rev-parse HEAD) ]"
     eventually "and its rc.sh takes over" logged "rc.sh changed, supervisor restarting"
+    eventually "with what the settings folder's rc.sh sets" grep -qzx "TASKS_MAX=7" "/proc/$SUP/environ"
     eventually "and an alert says it works again" grep -q "works again" "$T/sent"
     kill "$SUP" 2>/dev/null
     echo "$passed $failed" > "$T/sub"

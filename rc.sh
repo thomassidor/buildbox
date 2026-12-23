@@ -484,7 +484,8 @@ update() {
     else
       working "~update"
       log "update: rc.sh changed, supervisor restarting"
-      exec bash "$BOX/rc.sh" supervise
+      # Through the settings folder's rc.sh, if there is one, so that what it sets counts from now on.
+      exec bash "$(entry)" supervise
     fi
   fi
   if [ "$ok" = 1 ]; then working "~update"; else failing "~update"; fi
