@@ -127,7 +127,7 @@ You think of things to fix when you're nowhere near a keyboard. The task queue i
 - **In its own copy.** It gets a git worktree, `/work/.tasks/<project>-<id>`, on a new branch from the newest commit on origin, set up like a cloned repo. So tasks of one project can run side by side, and none of them touches the project's folder.
 - **Up to a pull request.** The session tests its work, opens a pull request, and marks the task `review`, or `stuck` when it needs an answer. It's told not to merge or deploy. A `claude-task.md` in [a settings folder of your own](#a-settings-folder-of-your-own) can change that, for example to merge once the checks pass.
 - **Three at a time** (`TASKS_MAX`), all on your Claude plan's usage. Only `running` ones count. One in `review` still takes some 250 MB of memory until it's done or cancelled.
-- **Tidying up.** A done task's session closes a minute after its last message. One that is still at work or has a question open gets up to an hour. A cancelled one closes at once. You can still read them among the app's archived sessions. The worktree goes too, unless it has work that isn't committed or pushed. The branch stays.
+- **Tidying up.** A done task's session closes a minute after its last message. One that is still at work or has a question open gets up to an hour. A cancelled one closes at once. You can still read them among the app's archived sessions. The worktree goes too, unless it has work that isn't committed or pushed: then `rc.log` says why, and it's tried again every hour. The branch stays.
 
 <details>
 <summary>The finer points</summary>
@@ -161,7 +161,7 @@ A task that ends with something to put live queues a rollout with the steps, whi
 
 A repo needs nothing special. Two optional files change what the box does with it:
 
-- **`.buildbox/setup.sh`** (executable) runs when the repo is cloned. Without it, a Node project gets `npm ci` (or `npm install` without a lockfile).
+- **`.buildbox/setup.sh`** (executable) runs when the repo is cloned. Without it, a Node project gets `npm ci` (or `npm install` without a lockfile, which writes none).
 - **`.buildbox/serve.sh`** (executable) makes the repo a **service**: a web app kept running next to its Remote Control. It must listen on `0.0.0.0` at a port from 4300 to 4399, and is then reachable at `http://<NAS address>:<port>`. After a pull, `rc.sh restart <folder>` restarts it.
 
 Each repo keeps its own `CLAUDE.md` for its sessions.
