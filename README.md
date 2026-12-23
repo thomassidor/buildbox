@@ -125,7 +125,7 @@ You think of things to fix when you're nowhere near a keyboard. The task queue i
 ### How a task runs
 
 - **In its own copy.** It gets a git worktree, `/work/.tasks/<project>-<id>`, on a new branch from the newest commit on origin, set up like a cloned repo. So tasks of one project can run side by side, and none of them touches the project's folder.
-- **Up to a pull request.** The session tests its work, opens a pull request, and marks the task `review`, or `stuck` when it needs an answer. It's told not to merge or deploy. A `claude-task.md` in [a settings folder of your own](#a-settings-folder-of-your-own) can change that, for example to merge once the checks pass.
+- **Up to a pull request.** The session tests its work, opens a pull request, and marks the task `review`, or `stuck` when it needs an answer. It's told not to merge or deploy, unless you turn on [a rule](#rules-you-can-turn-on) that changes that.
 - **Three at a time** (`TASKS_MAX`), all on your Claude plan's usage. Only `running` ones count. One in `review` still takes some 250 MB of memory until it's done or cancelled.
 - **Tidying up.** A done task's session closes a minute after its last message. One that is still at work or has a question open gets up to an hour. A cancelled one closes at once. You can still read them among the app's archived sessions. The worktree goes too, unless it has work that isn't committed or pushed: then `rc.log` says why, and it's tried again every hour. The branch stays.
 
@@ -139,6 +139,20 @@ You think of things to fix when you're nowhere near a keyboard. The task queue i
 - **Where it is.** The queue is in `state/tasks/`, a folder per task. What sessions know about it is in `skills/tasks/SKILL.md`, and what a task's session is told is in `claude-task.md` (a rollout's: `claude-rollout.md`).
 
 </details>
+
+### Rules you can turn on
+
+Three rules change how tasks work. All are off at first. Turn on the ones you want by name, with spaces between, in `TASK_RULES`:
+
+| Rule | What it does |
+|---|---|
+| `ask-first` | A new task's session first says what it will do and waits for your go, as you may have more to add. It counts as `running` while it waits |
+| `merge` | A task merges its own pull request once the checks pass. Without checks or tests, it leaves it open. Where the project's `CLAUDE.md` says that you merge, it asks you |
+| `whole-job` | A task does everything that belongs to it in its own session, also in another repo, up to putting it live, instead of queueing follow-ups and rollouts. It still asks for your go before each change to something live |
+
+Set it under `environment:` in the project's YAML (`TASK_RULES: "ask-first merge"`) and build it again, or in the `rc.sh` of [a settings folder](#a-settings-folder-of-your-own) (`export TASK_RULES="ask-first merge"`). It counts for tasks that start after that. A name that doesn't exist stops tasks from starting, so a typing mistake can't quietly turn a rule off. Rollouts have their own instructions and don't get these.
+
+The texts are in `task-rules/`. For rules of your own, write a `claude-task.md` in a settings folder: it comes after these.
 
 ### Rollouts
 
@@ -208,7 +222,7 @@ These files in this repo are applied to the box at every start and after every p
 - **`claude-settings.json`** is merged into `~/.claude/settings.json`. It starts sessions in **auto mode**: ordinary commands run, risky ones stop for your approval. The box holds a GitHub login, so it never uses `bypassPermissions`. It also sets `CLAUDE_CODE_BRIEF_UPLOAD=1`, an undocumented setting that lets sessions send files to the app. Without it, every file send fails ([claude-code#97301](https://github.com/anthropics/claude-code/issues/97301)). A Claude Code update may break it, and it can go once that issue is fixed.
 - **`claude-user.md`** is copied to `~/.claude/CLAUDE.md`, the instructions every session reads. It has sessions ask questions as tappable choices, with everything needed to answer inside the dialog. Edit the file in the repo, because a change made only to the copy is overwritten.
 - **`skills/<name>/SKILL.md`** is copied to `~/.claude/skills`, so every session has the skill. `tasks` is what sessions know about the [queue](#tasks).
-- **`claude-task.md`** is what the session of a task is told, and **`claude-rollout.md`** that of a rollout. They are read when a task starts.
+- **`claude-task.md`** is what the session of a task is told, and **`claude-rollout.md`** that of a rollout. They are read when a task starts, as are the [rules](#rules-you-can-turn-on) you turned on, from `task-rules/`.
 
 Open sessions pick up changes when they restart.
 
@@ -219,6 +233,16 @@ Open sessions pick up changes when they restart.
 - **Chromium**, opt-in, because it is a large download. Add the line `chromium` to `state/extras`. This installs Playwright's headless Chromium with its libraries and common fonts. It's on the PATH as `chromium`, a link to the `chromium-render` wrapper, so scripts written for Chrome or Edge work with it. Text renders differently on Linux, so images match each other but not images made on Windows or macOS.
 
 Install output goes to `state/install.log`.
+
+**Logging in to other command-line tools.** Some print a link and then wait for the browser to come back to an address on `localhost`. On your phone or computer that page won't load, as the tool runs on the box. If the tool also takes a code, copy it from the address of the page that didn't load: it's what comes after `code=`, up to the next `&`. Paste it in the session. A login that the tool keeps in the home folder is on the volume, so it survives a new container.
+
+**Docker**, opt-in, for sessions that build or check images. Give the container the NAS's Docker socket, with one more line under `volumes:` in the project's YAML, and build it again:
+
+```yaml
+      - /var/run/docker.sock:/var/run/docker.sock
+```
+
+**That makes every session root on the NAS itself**, not only in the container: whoever can use the socket can start a container that reaches all of the NAS's files. Leave the line out unless you need it, and take it out when you no longer do. The box has no `docker` command of its own, so a repo that needs one has to bring it. Say in that repo's `CLAUDE.md` what the socket is for, and in your settings folder's that sessions never start a container with the NAS's folders mounted or with `--privileged`. Those are instructions, not locks.
 
 ### GitHub
 
@@ -233,7 +257,7 @@ The box runs everything as root, in auto mode, next to a GitHub login. Know what
 - **Updates run new code as root.** Without a settings folder of your own, the hourly update pulls this repo's `main` and the supervisor restarts on the new `rc.sh`. Whoever can push to that branch can run code on your box. To decide yourself when buildbox changes, use a settings folder (below), which pins this repo to a commit, or point the box at a fork, or set `UPDATE_EVERY=0`.
 - **A cloned repo is trusted.** `rc.sh clone` runs the repo's `.buildbox/setup.sh` (or `npm ci`, with its install scripts), marks the folder trusted, so hooks in its `.claude/settings.json` run without asking, and keeps its `.buildbox/serve.sh` running. Clone only repos you'd run on your own machine.
 - **The GitHub login reaches every repo you can.** A session misled by text it reads (a web page, an issue, a file in a repo) could push to any of them. For a smaller reach, log `gh` in with a fine-grained token limited to the repos the box works on (`gh auth login --with-token`), and leave out workflow access unless you need it.
-- **Rules for tasks are instructions, not locks.** That a task doesn't merge its work or start other tasks, and that a [rollout](#rollouts) asks before it changes something live, is what their sessions are told. Put what must never happen unasked in the project's permission rules, or in branch protection on GitHub.
+- **Rules for tasks are instructions, not locks.** That a task doesn't merge its work or start other tasks (or, with [`TASK_RULES`](#rules-you-can-turn-on), when it may merge or deploy), and that a [rollout](#rollouts) asks before it changes something live, is what their sessions are told. Put what must never happen unasked in the project's permission rules, or in branch protection on GitHub.
 - **Services have no login.** Ports 4300-4399 are published on all the NAS's addresses, and Docker's published ports can bypass the NAS's own firewall. Keep them off the internet (no port forwarding on the router) and give a service its own login if your network isn't only yours.
 - **The logins are files on the volume.** `home/` in the project folder holds the GitHub token and Claude Code's login. Anyone who can open that shared folder, or a backup or synced copy of it, can read them. Limit who has access to it.
 - **Chromium runs without its sandbox** (as root it starts no other way). Render your own pages with it, not untrusted ones.
@@ -248,7 +272,7 @@ buildbox-private/          your repo, at /work/buildbox-private
   buildbox/                this repo, as a submodule pinned to a commit
   claude-settings.json     merged over this repo's
   claude-user.md           used instead of this repo's
-  claude-task.md           told to every task's session, a rollout's too, after this repo's (such as: merge once the checks pass)
+  claude-task.md           told to every task's session, a rollout's too, after this repo's and the rules in TASK_RULES
   skills/<name>/SKILL.md   skills of your own, for every session
   compose.yaml             the container, starting your rc.sh
   CLAUDE.md                your notes for sessions; @buildbox/CLAUDE.md on a line of its own adds this repo's
@@ -264,9 +288,40 @@ here="$(cd "$(dirname "$0")" && pwd)"
 BOX_CONFIG="$here" exec bash "$here/buildbox/rc.sh" "$@"
 ```
 
+Settings from [the list below](#environment-variables) can go in it too, before the last line, such as `export TASKS_MAX=4`. A `claude-settings.json` with only a time zone is `{ "env": { "TZ": "America/New_York" } }`.
+
+The `compose.yaml` is this repo's with one line more in its command, right after `mkdir -p /work/home;`:
+
+```yaml
+        [ -x /work/buildbox-private/rc.sh ] && exec bash /work/buildbox-private/rc.sh supervise;
+```
+
+The rest stays: on an empty volume it still fetches this repo, which is how a new box gets to the logins.
+
 With `BOX_CONFIG` set, your folder becomes the base folder. It holds `state/`, its Remote Control always runs, and the hourly update pulls it. A new version of buildbox reaches your box when you move the submodule to it. If the submodule has local changes, the update leaves it alone and logs that.
 
-Switching a new box over: a private repo can't be cloned before the box is logged in to GitHub. So start with this repo's `compose.yaml`, log in to both, clone your repo, then replace the project's YAML with yours and build. Your folder starts with an empty `state/`. To keep the folder list and the tasks, stop the project and copy `state/` over from `docker/buildbox/buildbox` before you build.
+Switching a new box over: a private repo can't be cloned before the box is logged in to GitHub. So start with this repo's `compose.yaml`, log in to both, clone your repo (`git clone --recurse-submodules <url> /work/buildbox-private`, as `rc.sh clone` would make it an ordinary project), then replace the project's YAML with yours and build. Your folder starts with an empty `state/`. To keep the folder list and the tasks, stop the project and copy `state/` over from `docker/buildbox/buildbox` before you build.
+
+### Changing buildbox from there
+
+`buildbox/` in your folder is the code your box runs, so don't edit it in place: the hourly update leaves a changed submodule alone, and the box would run unfinished code at its next restart. Work in a worktree of it, with `work/` in your `.gitignore`:
+
+```
+git -C buildbox fetch
+git -C buildbox worktree add ../work/<branch> -b <branch> origin/main
+```
+
+Push that branch (to your fork, if you can't push here) and open a pull request. Once it's merged, move the submodule and take the worktree away:
+
+```
+git -C buildbox fetch
+git -C buildbox checkout origin/main
+git commit -m "buildbox: <what changed>" buildbox
+git push
+git -C buildbox worktree remove ../work/<branch>
+```
+
+The same `fetch`, `checkout`, `commit` and `push` bring any new version of buildbox to your box. This repo is public, so before you push here, read your change for anything about your own box: addresses, names of private repos, tokens.
 
 ## Maintenance
 
@@ -319,6 +374,7 @@ Set these under `environment:` in the project's YAML, and build it again.
 | `HEALTHY_AFTER` | `60` | seconds a run must last to count as up, not a quick exit |
 | `ALERT_AFTER` | `900` | seconds something keeps failing before an alert goes out |
 | `TASKS_MAX` | `3` | tasks that may run at the same time |
+| `TASK_RULES` | none | [rules](#rules-you-can-turn-on) that tasks follow besides: `ask-first`, `merge`, `whole-job` |
 | `ROLLOUT_EVERY` | `60` | seconds between tries to start a rollout that can't start yet |
 | `TASK_LINGER` | `60` | seconds a done task's session stays open after its last message |
 | `TASK_BUSY` | `3600` | the same for one that is still at work or has a question open |

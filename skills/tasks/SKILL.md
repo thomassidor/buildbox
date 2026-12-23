@@ -30,7 +30,7 @@ To change one: `{{rc}} task edit <id> "<its title>" -` with the new details on s
 A rollout is a task that puts something live: a deploy, a release, a server to update. It runs in the project's own folder instead of a worktree, so it has the gitignored files there (a `.env` with tokens). It changes no code, and gets the user's go in its own session before each change to something live.
 
 - **It starts by itself** as soon as the tasks it comes after are done, if the box's owner has put the project in `state/rollouts` in the base folder (one name a line). In any other project it's started like every task: offer it. Add a project there only when the user asks for exactly that; it's their choice to make, so don't do it to get a rollout going.
-- **Mostly a task queues its own**, at its end. Mark that task done only once its pull request is merged: that is what lets the rollout go.
+- **Mostly a task queues its own**, at its end (not on a box whose `TASK_RULES` has `whole-job`: there a task puts its work live itself, with the user's go). Mark that task done only once its pull request is merged: that is what lets the rollout go.
 - **Add one yourself** only when the user wants something put live: `{{rc}} task add <project> "<title>" - --rollout`, with `--after <id>` for what has to be in first. Without `--after`, adding it is starting it. Write the steps in order, each with its command, what it changes, how to check it and how to undo it. Work that changes code is never a rollout.
 - **Make a task that's there a rollout** when the user wants that: `{{rc}} task edit <id> "<its title>" --rollout` (`--no-rollout` for the other way). It goes back in the queue, its session closes and it begins anew, so put what that session found out in the details first.
 - **One that can't start** is tried again every minute, and `{{rc}} task list` says why it waits: the box runs as many tasks as it can (rollouts count too), another rollout of the project isn't finished, or the folder has local changes or is on another branch. Tell the user when it's the folder. Don't clean it up without asking: that is some session's work.
@@ -38,7 +38,7 @@ A rollout is a task that puts something live: a deploy, a release, a server to u
 
 ## Starting
 
-Ask with `AskUserQuestion`, `multiSelect`, one option per task that can start: the title as the label; the project, what it does and anything it might clash with in the description. Leave out tasks that wait for another one. Then `{{rc}} task start <id>...` with the ones picked. It refuses more than the box can run at once, so say which ones didn't start.
+Ask with `AskUserQuestion`, `multiSelect`, one option per task that can start: the title as the label; the project, what it does and anything it might clash with in the description. Leave out tasks that wait for another one. Then `{{rc}} task start <id>...` with the ones picked. It refuses more than the box can run at once, so say which ones didn't start. On a box whose `TASK_RULES` has `ask-first`, say that each new one asks for a go in its own session before it begins.
 
 Then wait for the ones that did, so that you hear how they end and the user doesn't have to tell you: run `{{rc}} task wait <id>...` with Bash, `run_in_background: true` and `timeout: 7200000` (without it, Claude Code stops the command after 30 minutes). It exits when one of them ends or needs something, which wakes you. Go on with whatever the user asks meanwhile, and don't check on the tasks in a loop.
 
