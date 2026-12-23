@@ -757,6 +757,10 @@ EOF
   check "logged in, the page stays closed" page_closed
   touch "$T/logged-out"; tmux kill-window -t "=test:base"
   WITHIN=30 eventually "a login that ends opens it again" says "Set up buildbox" /
+  stop_supervisor
+  check "and it goes with the supervisor" page_closed
+  SETUP_PORT="$port" SETUP_EVERY=2 start_supervisor
+  eventually "and comes back with it" says "Set up buildbox" /
   rm "$T/logged-out"
   rc login >/dev/null
   eventually "a login in a terminal closes it" page_closed

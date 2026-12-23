@@ -216,8 +216,8 @@ const server = createServer(async (req, res) => {
   try {
     if (req.method === "GET" && files[path]) {
       if (path === "/" && !allowed(req)) tellCode();
-      const [name, type] = files[path];
-      return res.writeHead(200, { ...headers, "Content-Type": type }).end(readFileSync(join(here, name)));
+      const [name, type] = files[path], content = readFileSync(join(here, name));
+      return res.writeHead(200, { ...headers, "Content-Type": type }).end(content);
     }
     if (req.method === "POST") {
       // Only from this page: another site's can't send JSON here, nor its cookie (SameSite).
