@@ -39,8 +39,19 @@ mkdir -p "$HOME" "$T/bin" "$T/work"
 cat > "$T/bin/claude" <<EOF
 #!/usr/bin/env bash
 case "\$1" in
-  auth) [ ! -e "$T/logged-out" ] ;;
-  remote-control) echo "remote control in \$PWD"; [ -e .fail ] && exit 69; exec sleep 100000 ;;
+  auth)
+    if [ "\$2" = login ]; then
+      printf 'If the browser didn'"'"'t open, visit:\nhttps://claude.ai/oauth/authorize?z-test\nPaste code here if prompted > '
+      read -r code; [ "\$code" = good#code ] || { echo "Couldn't log in: That code wasn't accepted."; exit 1; }
+      rm -f "$T/logged-out"
+    elif [ -e "$T/logged-out" ]; then echo '{"loggedIn": false}'; exit 1
+    else echo '{"loggedIn": true, "authMethod": "claude.ai", "email": "you@example.com", "subscriptionType": "pro"}'; fi ;;
+  remote-control)
+    echo "remote control in \$PWD"; [ -e .fail ] && exit 69
+    [ ! -e "$T/logged-out" ] || { echo "Error: You must be logged in to use Remote Control."; exit 1; }
+    if grep -q '"remoteDialogSeen": true' "\$HOME/.claude.json"; then echo "Connected https://claude.ai/code?environment=env_test"
+    else echo "Enable Remote Control? (y/n)"; fi
+    exec sleep 100000 ;;
   --session-id|--resume)
     printf '%s\n' "\$PWD" "\$@" >> "$T/task-args"; echo "\$BUILDBOX_TASK" >> "$T/task-ids"
     [ "\$1" = --resume ] && [ -e "$T/no-session" ] && exit 1
@@ -79,6 +90,15 @@ process.stdin.on("data", (typed) => {
 draw(); setInterval(draw, 100);
 EOF
 printf '#!/bin/sh\nprintf "%%s\\n" "$@" >> "%s/sent"\n' "$T" > "$T/bin/curl"
+# gh is logged in once $T/gh-in is there; its login shows a code and waits for $T/gh-approved.
+cat > "$T/bin/gh" <<EOF
+#!/bin/sh
+case "\$1 \$2" in
+  "auth status") [ -e "$T/gh-in" ] && echo "Logged in to github.com account tester (hosts.yml)" ;;
+  "auth login") echo "! First copy your one-time code: ABCD-1234"; while [ ! -e "$T/gh-approved" ]; do sleep 0.2; done; touch "$T/gh-in" ;;
+  "auth setup-git") touch "$T/gh-git" ;;
+esac
+EOF
 for c in apt-get npm npx; do printf '#!/bin/sh\nexit 1\n' > "$T/bin/$c"; done
 chmod +x "$T/bin"/*
 export PATH="$S/bin:$T/bin:$PATH" GIT_CONFIG_GLOBAL="$T/gitconfig"
@@ -87,7 +107,7 @@ git config --global init.defaultBranch main; git config --global protocol.file.a
 
 # The box: /work is $T/work, the base folder a plain folder in it (no updates unless a test asks).
 export WORK="$T/work" BOX_HOME="$T/work/home" CLAUDE_BIN="$T/bin/claude" TMUX_SESSION=test \
-  CHECK_EVERY=1 UPDATE_EVERY=0 ROLLOUT_EVERY=1 TASK_LINGER=3600 TASK_STARTUP=3 BOX_CONFIG="$T/work/base"
+  SETUP_PORT=0 CHECK_EVERY=1 UPDATE_EVERY=0 ROLLOUT_EVERY=1 TASK_LINGER=3600 TASK_STARTUP=3 BOX_CONFIG="$T/work/base"
 mkdir -p "$BOX_CONFIG"
 STATE_DIR="$BOX_CONFIG/state"
 RC="$BOX/rc.sh"
@@ -513,7 +533,7 @@ test_startup() {
   # A submodule's worktree: Claude Code asks about the submodule's git folder.
   git init -q "$T/outer"; git -C "$T/outer" submodule --quiet add "$T/src/asks" sub 2>/dev/null
   git -C "$T/outer/sub" worktree add -q "$T/sub-tree" -b tree 2>/dev/null
-  ( eval "$(sed -n '/^trust() {/,/^}/p' "$RC")"; trust "$T/sub-tree" )
+  ( eval "$(sed -n '/^trust() {/,/^}/p; /^edit_claude_json() {/,/^}/p' "$RC")"; trust "$T/sub-tree" )
   trusted() { node -e 'process.exit(JSON.parse(require("fs").readFileSync(process.argv[1])).projects[process.argv[2]]?.hasTrustDialogAccepted ? 0 : 1)' "$HOME/.claude.json" "$1"; }
   check "a submodule's worktree is trusted" trusted "$T/sub-tree"
   check "with the repo it belongs to" trusted "$T/outer/.git/modules/sub"
@@ -673,6 +693,80 @@ test_install() {
   rm "$T/bin/jscpd" "$T/bin/knip"; printf '#!/bin/sh\nexit 1\n' > "$T/bin/npm"
 }
 
+# A new box: nobody is logged in, so the setup page opens. ask <path> [json] is a browser with a cookie jar.
+# shellcheck disable=SC2317,SC2329  # its helpers are called through check and eventually
+test_setup() {
+  stop_supervisor
+  local port code
+  port="$(node -e 'const s = require("net").createServer().listen(0, () => { console.log(s.address().port); s.close(); })')"
+  cat > "$T/ask.js" <<'EOF'
+const [port, jar, path, data, origin] = process.argv.slice(2), fs = require("fs");
+const cookie = fs.existsSync(jar) ? fs.readFileSync(jar, "utf8") : "";
+const options = data ? { method: "POST", headers: { cookie, "content-type": "application/json", ...(origin && { origin }) }, body: data } : { headers: { cookie } };
+fetch(`http://127.0.0.1:${port}${path}`, options).then(async (a) => {
+  if (a.headers.get("set-cookie")) fs.writeFileSync(jar, a.headers.get("set-cookie").split(";")[0]);
+  console.log(a.status, await a.text());
+}, () => { console.log("closed"); process.exit(1); });
+EOF
+  ask() { node "$T/ask.js" "$port" "$T/jar" "$@"; }
+  says() { local what="$1"; shift; ask "$@" | grep -q -- "$what"; }
+  page_closed() { ! ask / >/dev/null; }
+  rm -f "$T/work/home/.claude.json" "$T/gh-in" "$T/gh-approved" "$T/gh-git"; touch "$T/logged-out"
+  tmux kill-window -t "=test:base" 2>/dev/null   # one from another test, still connected
+  : > "$T/supervisor.out"
+  SETUP_PORT="$port" SETUP_EVERY=2 start_supervisor
+  eventually "logged out, the setup page opens" says "Set up buildbox" /
+  code="$(sed -n 's/.*SETUP CODE: *//p' "$T/supervisor.out" | tail -n 1)"
+  check "with a code in the container's log" grep -qE '^[A-Z2-9]{4}-[A-Z2-9]{4}$' <<< "$code"
+  check "which isn't in rc.log" bash -c "! grep -q '$code' '$STATE_DIR/rc.log'"
+  check "without the code it tells nothing" says "^401" /api/state
+  check "and does nothing" says "^401" /api/claude/start '{}'
+  check "a wrong code is refused" says "^401" /api/code '{"code": "AAAA-AAAA"}'
+  check "another site is refused" says "^403" /api/code "{\"code\": \"$code\"}" http://other.example
+  check "the right one is taken, however it's typed" says "^200" /api/code "{\"code\": \" $(tr 'A-Z-' 'a-z ' <<< "$code")\"}"
+  check "nothing outside the page is served" says "^404" /server.mjs
+  eventually "a box that isn't logged in is failing" bash -c "bash '$RC' list | grep -qx 'failing  $BOX_CONFIG'"
+  ask /api/claude/start '{}' >/dev/null
+  eventually "Claude's link is shown" says '"url":"https://claude.ai/oauth/authorize?z-test"' /api/state
+  check "finishing has to wait for the login" says "^400" /api/finish '{}'
+  ask /api/claude/code '{"code": "bad#code"}' >/dev/null
+  eventually "a refused code is explained" says "That code wasn't accepted" /api/state
+  ask /api/claude/start '{}' >/dev/null
+  eventually "and a new link is made" says '"state":"link"' /api/state
+  ask /api/claude/code '{"code": " good#code "}' >/dev/null
+  eventually "a good one logs in" says '"state":"in","url":[^}]*"email":"you@example.com"' /api/state
+  check "Remote Control's question is answered" grep -q '"remoteDialogSeen": true' "$T/work/home/.claude.json"
+  eventually "and it connects" says '"connected":true,"url":"https://claude.ai/code?environment=env_test"' /api/state
+  check "rc.sh list says so at once" listed "running  $BOX_CONFIG"
+  ask /api/github/start '{}' >/dev/null
+  eventually "GitHub's code is shown" says '"code":"ABCD-1234"' /api/state
+  touch "$T/gh-approved"
+  eventually "once approved, it's logged in" says '"user":"tester"' /api/state
+  eventually "for git too" test -e "$T/gh-git"
+  check "finishing works" says "^200" /api/finish '{}'
+  eventually "and closes the page" page_closed
+  sleep 2
+  check "for good" page_closed
+  stop_supervisor
+  # Logged in, but Remote Control's question is still open: a login in a terminal without its page.
+  rm "$T/work/home/.claude.json"
+  check "a login in a terminal turns Remote Control on too" rc login
+  check "with the same answer" grep -q '"remoteDialogSeen": true' "$T/work/home/.claude.json"
+  SETUP_PORT="$port" SETUP_EVERY=2 start_supervisor
+  sleep 3
+  check "logged in, the page stays closed" page_closed
+  touch "$T/logged-out"; tmux kill-window -t "=test:base"
+  WITHIN=30 eventually "a login that ends opens it again" says "Set up buildbox" /
+  stop_supervisor
+  check "and it goes with the supervisor" page_closed
+  SETUP_PORT="$port" SETUP_EVERY=2 start_supervisor
+  eventually "and comes back with it" says "Set up buildbox" /
+  rm "$T/logged-out"
+  rc login >/dev/null
+  eventually "a login in a terminal closes it" page_closed
+  stop_supervisor
+}
+
 # The public repo on its own: a clone of it as the base folder, updated from its origin.
 test_update() {
   stop_supervisor
@@ -743,7 +837,7 @@ test_submodule() {
 PARTS=(
   "help harness supervise clone add service remove task rollout"
   "backoff fixes folders names startup"
-  "alerts install update submodule"
+  "alerts install update submodule setup"
 )
 ALL="${PARTS[*]}"
 tests=("$@")
@@ -760,7 +854,7 @@ for t in "${tests[@]}"; do
   echo "== $t"
   case " $ALL " in *" $t "*) ;; *) echo "no test $t"; failed=$((failed + 1)); continue ;; esac
   # The supervisor runs for every test after the first that needs it.
-  [ "$t" != help ] && [ "$t" != harness ] && [ "$t" != install ] && [ "$t" != update ] && [ "$t" != submodule ] && [ -z "$SUP" ] && start_supervisor
+  [ "$t" != help ] && [ "$t" != harness ] && [ "$t" != install ] && [ "$t" != update ] && [ "$t" != submodule ] && [ "$t" != setup ] && [ -z "$SUP" ] && start_supervisor
   "test_$t"
   [ -d "$T" ] && [ -d "$S" ] || { echo "the scratch folder is gone; stopping"; exit 1; }
 done
