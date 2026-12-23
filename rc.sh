@@ -65,6 +65,7 @@ TASKS_MAX="${TASKS_MAX:-3}"            # tasks whose sessions may run at the sam
 ROLLOUT_EVERY="${ROLLOUT_EVERY:-60}"   # seconds between tries to start a rollout that couldn't start
 TASK_LINGER="${TASK_LINGER:-60}"       # seconds a finished task's session stays open after its last message
 TASK_BUSY="${TASK_BUSY:-3600}"         # the same for one that is still at work, or has a question open
+TASK_KEPT="${TASK_KEPT:-3600}"         # seconds between tries to take away a finished task's worktree that was kept
 TASK_STARTUP="${TASK_STARTUP:-60}"     # seconds a task's session may take to start before it counts as held up by a question
 TASK_WAIT="${TASK_WAIT:-7000}"         # seconds `task wait` waits: just under the 2 hours that Claude Code
                                        # gives a background command in a Remote Control session, at most
@@ -255,7 +256,7 @@ setup() {
   local dir="$1"
   if [ -x "$dir/.buildbox/setup.sh" ]; then (cd "$dir" && ./.buildbox/setup.sh)
   elif [ -f "$dir/package-lock.json" ]; then (cd "$dir" && npm ci)
-  elif [ -f "$dir/package.json" ]; then (cd "$dir" && npm install)
+  elif [ -f "$dir/package.json" ]; then (cd "$dir" && npm install --no-package-lock)
   fi || die "setting up $dir failed"
 }
 
@@ -869,10 +870,10 @@ task_may_change_kind() {
 
 # The other kind runs in another folder, where Claude Code doesn't find the conversation: it begins anew.
 task_change_kind() {
-  local field
+  local field why
   stop_window "$(task_window "$1")"
   for field in began session held; do task_unset "$1" "$field"; done
-  task_drop_tree "$1" || echo "$(task_tree_dir "$1") is kept, as it has work that isn't committed or pushed"
+  why="$(task_drop_tree "$1")" || echo "$(task_tree_dir "$1") is kept: $why"
   task_set "$1" kind "$2"
   [ "$(task_get "$1" status)" = queued ] || task_set "$1" status queued
 }
@@ -1140,18 +1141,31 @@ $(task_get "$id" details)"
   log "$(task_window "$id"): its session ended"
 }
 
-# Takes a task's worktree away when nothing in it would be lost: git refuses one with changes, and its
-# branch stays. Git never takes one with submodules away by itself, so for those it's checked here.
+# Takes a task's worktree away when nothing in it would be lost, or prints why it's kept: git refuses one
+# with changes, and its branch stays. Git never takes one with submodules that are set up away by itself, so
+# for those it's checked here; one on another commit is no change when that commit is pushed. Nor does git see
+# files in the folder of a submodule that isn't set up: it would delete them.
 task_drop_tree() {
-  local dir src; dir="$(task_tree_dir "$1")"
+  local dir src why sub; dir="$(task_tree_dir "$1")"
   [ -d "$dir" ] || return 0
-  src="$(project_dir "$(task_get "$1" project)")" || return 1
-  git -C "$src" worktree remove "$dir" 2>/dev/null && return 0
-  # shellcheck disable=SC2016  # each submodule's own shell expands it
-  [ -f "$dir/.gitmodules" ] && [ -z "$(git -C "$dir" status --porcelain 2>&1)" ] &&
-    git -C "$dir" submodule --quiet foreach --recursive \
-      'test -z "$(git status --porcelain)" && test -z "$(git log --oneline HEAD --branches --not --remotes)"' >/dev/null 2>&1 &&
-    git -C "$src" worktree remove --force "$dir" 2>/dev/null
+  src="$(project_dir "$(task_get "$1" project)")" || { echo "its project's folder is gone"; return 1; }
+  if [ -f "$dir/.gitmodules" ]; then
+    while read -r sub; do
+      [ -z "$(ls -A "$dir/$sub" 2>/dev/null)" ] || { echo "$sub has files, but isn't set up as a submodule"; return 1; }
+    done < <(git -C "$dir" submodule status --recursive 2>/dev/null | sed -n 's/^-[0-9a-f]* //p')
+  fi
+  why="$(git -C "$src" worktree remove "$dir" 2>&1)" && return 0
+  if [ -f "$dir/.gitmodules" ]; then
+    # shellcheck disable=SC2016  # each submodule's own shell expands it
+    if [ -n "$(git -C "$dir" status --porcelain --ignore-submodules=all 2>&1)" ]; then
+      why="it has changes that aren't committed"
+    elif ! git -C "$dir" submodule --quiet foreach --recursive \
+      'test -z "$(git status --porcelain --ignore-submodules=all)" && test -z "$(git log --oneline HEAD --branches --not --remotes)"' >/dev/null 2>&1; then
+      why="a submodule has work that isn't committed or pushed"
+    else why="$(git -C "$src" worktree remove --force "$dir" 2>&1)" && return 0; fi
+  fi
+  why="${why##*$'\n'}"; why="${why#fatal: }"; echo "${why:-git refused}"
+  return 1
 }
 
 # The supervisor's: an open session whose task's name has changed since (it's done, it goes on after that,
@@ -1278,15 +1292,22 @@ task_active() {
 # Claude Code also calls one with a forgotten background command busy. Closing the window archives the session in the
 # Claude app: Claude Code does that itself when it ends, unless it's killed outright (SIGKILL), and takes
 # it back out when the conversation is resumed. So only a task that's done or cancelled is closed here.
+# `tidied` is yes once the worktree is gone, or why it was kept: then it's tried again every TASK_KEPT seconds.
 tidy_tasks() {
-  local dir id status now quiet window
+  local dir id status now quiet window tidied why
   now="$(date +%s)"
   for dir in "$TASKS"/*/; do
     [ -f "${dir}status" ] || continue
     status="$(<"${dir}status")"
     case "$status" in done|cancelled) ;; *) continue ;; esac
     id="$(basename "$dir")"
-    [ "$(task_get "$id" tidied)" != yes ] && [ $((now - $(stat -c %Y "${dir}status"))) -ge "$TASK_LINGER" ] || continue
+    tidied="$(task_get "$id" tidied)"
+    case "$tidied" in
+      yes) continue ;;
+      ""|no) ;;
+      *) [ $((now - $(stat -c %Y "${dir}tidied"))) -ge "$TASK_KEPT" ] || continue ;;
+    esac
+    [ $((now - $(stat -c %Y "${dir}status"))) -ge "$TASK_LINGER" ] || continue
     quiet=$((now - $(task_active "$id")))
     [ "$quiet" -ge "$TASK_LINGER" ] || continue
     window="$(window_id "$(task_window "$id")")"
@@ -1294,18 +1315,19 @@ tidy_tasks() {
       session_idle "$window" "$(timeout 20 "$CLAUDE_BIN" agents --json 2>/dev/null </dev/null)" || continue
     fi
     stop_window "$(task_window "$id")"
-    task_drop_tree "$id" ||
-      log "$(task_window "$id"): $(task_tree_dir "$id") kept: it has work that isn't committed or pushed"
-    task_set "$id" tidied yes
+    if why="$(task_drop_tree "$id")"; then task_set "$id" tidied yes; continue; fi
+    [ "$tidied" = "$why" ] || log "$(task_window "$id"): $(task_tree_dir "$id") is kept: $why"
+    task_set "$id" tidied "$why"
   done
 }
 
 task_cancel() {
+  local why
   own_window "$(task_window "$1")" && die "#$1 is this session; cancel it from another one"
   stop_window "$(task_window "$1")"
   task_status "$1" cancelled ""
-  if task_drop_tree "$1"; then echo "#$1 cancelled"
-  else echo "#$1 cancelled; $(task_tree_dir "$1") is kept, as it has work that isn't committed or pushed"; fi
+  if why="$(task_drop_tree "$1")"; then echo "#$1 cancelled"
+  else echo "#$1 cancelled; $(task_tree_dir "$1") is kept: $why"; fi
 }
 
 # Waits until one of the tasks no longer runs, and prints how it ended. The session that started them

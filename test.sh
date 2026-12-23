@@ -504,6 +504,50 @@ test_names() {
   stop_supervisor; start_supervisor
 }
 
+# A finished task's worktree goes when nothing in it would be lost. One that's kept says why, and is tried again.
+# shellcheck disable=SC2317,SC2329  # its helpers are called through check and eventually
+test_kept() {
+  local dir="$STATE_DIR/tasks" src="$T/src/kept" moved new unpushed bare id
+  tree() { echo "$WORK/.tasks/kept-$1"; }
+  gone() { [ "$(cat "$dir/$1/tidied")" = yes ] && [ ! -e "$(tree "$1")" ]; }
+  # Without a lockfile, the packages are installed without making one, which would be a change.
+  printf '#!/bin/sh\necho "$@" >> "%s/npm-args"\ncase " $* " in *" --no-package-lock "*) ;; *) touch package-lock.json ;; esac\n' "$T" > "$T/bin/npm"
+  make_repo kept-lib; echo two >> "$T/src/kept-lib/README"; git -C "$T/src/kept-lib" commit -qam two
+  make_repo kept "package.json={}"
+  git -C "$src" submodule add -q "$T/src/kept-lib" ext 2>/dev/null; git -C "$src" commit -qm ext
+  rc clone "$src" kept >/dev/null 2>&1
+  for id in moved new unpushed; do
+    printf -v "$id" '%s' "$(rc task add kept "$id" | sed -n 's/^#\([0-9]*\) queued.*/\1/p')"
+    rc task start "${!id}" >/dev/null 2>&1
+  done
+  eventually "their sessions start" test -e "$dir/$moved/began" -a -e "$dir/$new/began" -a -e "$dir/$unpushed/began"
+  check "npm install makes no lockfile" grep -qx 'install --no-package-lock' "$T/npm-args"
+  check "so the copy is clean" test -z "$(git -C "$(tree "$moved")" status --porcelain)"
+  for id in "$moved" "$unpushed"; do git -C "$(tree "$id")" submodule --quiet update --init >/dev/null 2>&1; done
+  git -C "$(tree "$moved")/ext" checkout -q HEAD~1
+  echo mine > "$(tree "$new")/new"
+  echo mine >> "$(tree "$unpushed")/ext/README"; git -C "$(tree "$unpushed")/ext" commit -qam mine
+  for id in "$moved" "$new" "$unpushed"; do rc task "done" "$id" >/dev/null 2>&1; done
+  bare="$(rc task add kept bare | sed -n 's/^#\([0-9]*\) queued.*/\1/p')"; rc task start "$bare" >/dev/null 2>&1
+  eventually "a fourth starts" test -e "$dir/$bare/began"
+  echo mine > "$(tree "$bare")/ext/new"
+  check "cancelled, one with files in a submodule that isn't set up is kept, and it says so" \
+    bash -c "bash '$RC' task cancel $bare | grep -q 'is kept: ext has files'"
+  check "with those files" test -e "$(tree "$bare")/ext/new"
+  stop_supervisor; TASK_LINGER=1 TASK_BUSY=1 TASK_KEPT=1 start_supervisor
+  eventually "one with only a submodule on another pushed commit is gone" gone "$moved"
+  eventually "one with a new file is kept, and the log says why" logged "task~$new: .* is kept: it has changes that aren't committed"
+  eventually "so is one with a commit in a submodule that isn't pushed" logged "task~$unpushed: .* is kept: a submodule has work that isn't"
+  sleep 3
+  check "tried again, it's logged once" test "$(grep -c "task~$new: .* is kept" "$STATE_DIR/rc.log")" = 1
+  check "and the work is there" test -e "$(tree "$new")/new" -a "$(tail -n 1 "$(tree "$unpushed")/ext/README")" = mine
+  rm "$(tree "$new")/new"; git -C "$(tree "$unpushed")/ext" push -q origin HEAD:refs/heads/mine 2>/dev/null
+  eventually "without the file, it goes too" gone "$new"
+  eventually "and once the commit is pushed, so does the other" gone "$unpushed"
+  printf '#!/bin/sh\nexit 1\n' > "$T/bin/npm"
+  stop_supervisor; start_supervisor
+}
+
 # What Claude Code asks before a session is in the app: not about the repo or its MCP servers, and anything
 # else is told.
 # shellcheck disable=SC2317,SC2329  # its helpers are called through check and eventually
@@ -836,7 +880,7 @@ test_submodule() {
 # .github/workflows/test.yml has to name them all: `1/3` is refused once there aren't three.
 PARTS=(
   "help harness supervise clone add service remove task rollout"
-  "backoff fixes folders names startup"
+  "backoff fixes folders names kept startup"
   "alerts install update submodule setup"
 )
 ALL="${PARTS[*]}"
