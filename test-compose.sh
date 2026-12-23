@@ -14,7 +14,7 @@ finish() {
   local code=$?
   [ "$code" = 0 ] || { echo "-- the container's log:"; docker compose logs --no-log-prefix | tail -n 60; }
   docker compose down >/dev/null 2>&1
-  docker run --rm -v "$dir:/work" node:24-bookworm find /work -mindepth 1 -delete   # root's files
+  sudo rm -rf "$dir" "$dir-moved"   # root's files
   exit "$code"
 }
 trap finish EXIT
@@ -48,3 +48,13 @@ docker compose up -d --force-recreate
 within 120 "a re-created container opens it again" says "Set up buildbox" /
 [ "$(setup_code)" != "$before" ]
 echo "ok    with a new code"
+# Restoring or moving, as SETUP.md says: the folder copied to another place, and a new container on it.
+docker compose exec -T buildbox bash -c 'echo kept > /work/home/marker; echo /work/gone >> /work/buildbox/state/folders'
+docker compose down
+sudo cp -a "$dir" "$dir-moved"
+cd "$dir-moved"
+docker compose up -d
+within 120 "a copy of the folder runs elsewhere" says "Set up buildbox" /
+docker compose exec -T buildbox grep -q kept /work/home/marker
+docker compose exec -T buildbox grep -q /work/gone /work/buildbox/state/folders
+echo "ok    with its home folder and its list"
