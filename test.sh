@@ -737,6 +737,7 @@ EOF
   eventually "a good one logs in" says '"state":"in","url":[^}]*"email":"you@example.com"' /api/state
   check "Remote Control's question is answered" grep -q '"remoteDialogSeen": true' "$T/work/home/.claude.json"
   eventually "and it connects" says '"connected":true,"url":"https://claude.ai/code?environment=env_test"' /api/state
+  check "rc.sh list says so at once" listed "running  $BOX_CONFIG"
   ask /api/github/start '{}' >/dev/null
   eventually "GitHub's code is shown" says '"code":"ABCD-1234"' /api/state
   touch "$T/gh-approved"

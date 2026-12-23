@@ -619,7 +619,7 @@ yes_to() {
 claude_ready() {
   local dir
   allow_remote_control || log "couldn't turn Remote Control on in $HOME/.claude.json"
-  while read -r dir; do stop "$dir"; done < <(folders)
+  while read -r dir; do stop "$dir"; working "$(window "$dir")"; done < <(folders)
   if [ -n "$(pgrep -f 'rc\.sh supervise' 2>/dev/null)" ]; then
     echo "the Remote Controls start again within ${CHECK_EVERY}s"
   else
