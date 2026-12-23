@@ -64,6 +64,8 @@ Remote Control is what lets the Claude app start sessions on the box. Whoever is
 
 **When it answers, your box works.** Now add a repo of your own: *Add my repo your-name/your-repo to the box.* A little later, it's a folder of its own to start sessions in.
 
+From then on, any session also takes things for later: *Put on the list for your-repo: …* Start what you pick, and each task ends with a pull request. [Using it](README.md#using-it) and [Tasks](README.md#tasks) in the README say what else you can ask.
+
 ## If something goes wrong
 
 | What you see | What to do |
@@ -90,7 +92,7 @@ The Claude app and claude.ai/code reach the box from anywhere, without a VPN or 
 
 ### Updating
 
-- **buildbox** updates itself every hour, and **Claude Code** updates itself too. Sessions use the new Claude Code after a restart: Container Manager → **Project** → `buildbox` → **Action** → **Restart**. Open sessions end.
+- **buildbox** updates itself every hour, and **Claude Code** updates itself too. Sessions use the new Claude Code after a restart: Container Manager → **Project** → `buildbox` → **Action** → **Restart**. Open sessions end. Tasks that were running then show as `stopped`: ask a session to start them again, and they go on where they were.
 - **The container's base system** rarely needs it. Back up the folder first. Then **Action** → **Stop**, **Clean** and **Build** make a new container from a fresh download. Your logins, repos and settings are in the folder, not in the container.
 
 ### Backing up
@@ -103,7 +105,7 @@ Everything is in the folder `docker/buildbox`. Back it up with **Hyper Backup** 
 2. Install Container Manager (step 1) and put the folder back as `docker/buildbox`.
 3. Create the project (step 4). DSM finds the `compose.yaml` in the folder and offers to use it: **OK**.
 
-The repos and settings are as they were. If a login has ended since the backup, the setup page opens again.
+The repos, the task list and the settings are as they were. If a login has ended since the backup, the setup page opens again.
 
 ### Stopping for good
 

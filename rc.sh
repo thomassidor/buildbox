@@ -17,7 +17,8 @@
 #   rc.sh restart <folder> [remote-control]
 #                                         restarts a folder's service, or its Remote Control (which
 #                                         drops its sessions; not the one of the session asking)
-#   rc.sh task ...                        the task queue of all projects (`rc.sh task` shows its commands)
+#   rc.sh task ...                        the task queue of all projects, which the sessions use for you
+#                                         (`rc.sh task` shows its commands)
 #   rc.sh login                           logs Claude Code and, if you like, the GitHub CLI in (what isn't
 #                                         already), in a terminal; without one, the setup page does the same
 #   rc.sh install                         installs what the container lacks: tmux, Claude Code, the
@@ -63,8 +64,8 @@ INSTALL_EVERY="${INSTALL_EVERY:-300}"  # seconds between tries to install tmux, 
 TASKS_MAX="${TASKS_MAX:-3}"            # tasks whose sessions may run at the same time
 ROLLOUT_EVERY="${ROLLOUT_EVERY:-60}"   # seconds between tries to start a rollout that couldn't start
 TASK_LINGER="${TASK_LINGER:-60}"       # seconds a finished task's session stays open after its last message
-TASK_STARTUP="${TASK_STARTUP:-60}"     # seconds a task's session may take to start before it counts as held up by a question
 TASK_BUSY="${TASK_BUSY:-3600}"         # the same for one that is still at work, or has a question open
+TASK_STARTUP="${TASK_STARTUP:-60}"     # seconds a task's session may take to start before it counts as held up by a question
 TASK_WAIT="${TASK_WAIT:-7000}"         # seconds `task wait` waits: just under the 2 hours that Claude Code
                                        # gives a background command in a Remote Control session, at most
 EXTRAS_TIMEOUT="${EXTRAS_TIMEOUT:-1800}" # seconds the other installs may take together
@@ -688,6 +689,10 @@ TASK_TREES="$WORK/.tasks"
 
 task_help() {
   cat <<'EOF'
+The task queue: one list for every project. A task runs only when someone starts it (but for a rollout), as
+a Claude Code session in a copy of its project. It is queued, running, stuck (needs an answer), review (a
+pull request waits), stopped (its session is gone; start goes on with it), done or cancelled.
+
 rc.sh task add <project> <title> [details | -] [--after <id>[,<id>]] [--base <branch>]
             [--model <model>] [--effort <level>] [--rollout]
                               puts a task in the queue (-: the details come from stdin; --after: it can't
@@ -703,7 +708,8 @@ rc.sh task edit <id> <title> [details | -] [--after ...] [--base ...] [--model .
                               changes it; --rollout makes a task that isn't running a rollout, back in the
                               queue (its session is closed); --no-rollout: an ordinary task again
 rc.sh task next <id>          to the front of the queue
-rc.sh task start <id>...      starts it as a Claude Code session of its own (or goes on with it)
+rc.sh task start <id>...      starts it as a Claude Code session of its own, or goes on with one that is
+                              stopped, stuck or in review; at most 3 run at once (TASKS_MAX)
 rc.sh task review <id> [note] its work waits for a review (a pull request)
 rc.sh task stuck <id> [note]  it needs an answer
 rc.sh task done <id> [note]   it's finished: its session, "#<id>: <project>: <title>" in the Claude app,
@@ -1069,8 +1075,6 @@ task_start() {
   echo "#$id started $how $(task_get "$id" base), in the Claude app as '$(task_session_name "$id")'"
 }
 
-# What runs in a task's window: its project's setup the first time, then its session. Started again,
-# the session goes on where it was. When it ends, so does the window.
 # mcp_settings <folder> <project's folder>: settings that turn off the MCP servers the repo brings
 # (.mcp.json) and that nobody has allowed yet. Claude Code asks about each before a session starts, where
 # only the box's terminal shows it. What was allowed in the project's own folder counts here too.
@@ -1089,6 +1093,8 @@ mcp_settings() {
   ' "$1" "$2" 2>/dev/null
 }
 
+# What runs in a task's window: its project's setup the first time, then its session. Started again,
+# the session goes on where it was. When it ends, so does the window.
 task_run() {
   local id="$1" dir prompt rcsh extra="" began model effort options=() told=claude-task.md place again="" mcp
   dir="$(task_dir "$id")" rcsh="$(entry)"; cd "${dir:?}" || exit 1
