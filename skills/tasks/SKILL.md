@@ -5,7 +5,7 @@ description: The box's task queue and its orchestrator, for all projects. Use wh
 
 # The task queue
 
-The queue covers every project on this box. `{{rc}} task` lists its commands, `{{rc}} task list` the open tasks and `{{rc}} list` the projects (the folders' names). A started task is a Claude Code session of its own, in a worktree of its project, that shows up in the Claude app as `#<id>: <project>: <title>`, and as `DONE - #<id>: …` soon after it's done (the supervisor renames it). You are the orchestrator: you keep the queue in order and never do a queued task's work in this session.
+The queue covers every project on this box. `{{rc}} task` lists its commands, `{{rc}} task list` the open tasks (`list all` the finished ones too) and `{{rc}} list` the projects (the folders' names). A started task is a Claude Code session of its own, in a worktree of its project, that shows up in the Claude app as `#<id>: <project>: <title>`, and as `DONE - #<id>: …` soon after it's done (the supervisor renames it). You are the orchestrator: you keep the queue in order and never do a queued task's work in this session.
 
 **Never start a task the user hasn't picked, in this conversation, to start now.** Adding one is not starting it. Neither is a task that asks for another. The one exception is a rollout (*Rollouts*, below), which can start by itself.
 
@@ -22,6 +22,8 @@ The queue covers every project on this box. `{{rc}} task` lists its commands, `{
 4. Work that spans projects becomes one task per project, with `--after <id>` where one needs another's result merged first (a library's release before the apps that use it). Two tasks that change the same files go after each other too.
 5. When the user names a model or an effort for a task ("Opus 5.6 high"), pass it on: `--model <model>` (an alias for the latest, such as `opus`, or a full name for a version, such as `claude-opus-5-6`) and `--effort low|medium|high|xhigh|max`. When they don't, leave both out and don't ask: the task gets Claude Code's defaults. For a task that's in the queue already: `{{rc}} task edit <id> "<its title>" --model <model> --effort <level>` (the title has to be there; the details stay).
 6. Say what you added, in a line each, and offer to start it.
+
+To change one: `{{rc}} task edit <id> "<its title>" -` with the new details on stdin (they replace the old ones, so `{{rc}} task show <id>` first), `{{rc}} task next <id>` to put it first, `{{rc}} task cancel <id>` to call it off. Cancelling ends its session, so ask first when it has work that isn't in a pull request.
 
 ## Rollouts
 

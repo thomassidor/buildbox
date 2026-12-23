@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>buildbox: Claude Code on the home network</title>
-<meta name="description" content="A Docker container on a Synology NAS that keeps Claude Code's Remote Control running for any number of repos, so a session started from a phone works on the home network.">
+<meta name="description" content="A Docker container on a Synology NAS that keeps Claude Code's Remote Control running for any number of repos, so a session started from a phone works on the home network. With one task list for all of them.">
 <meta name="color-scheme" content="dark light">
 <link rel="canonical" href="https://buildbox.thomassidor.com/">
 <link rel="icon" href="mark.svg" type="image/svg+xml">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://buildbox.thomassidor.com/">
 <meta property="og:title" content="buildbox: Claude Code on the home network">
-<meta property="og:description" content="A Docker container on a Synology NAS that keeps Claude Code's Remote Control running for every repo, so a session started from your phone runs on the home network.">
+<meta property="og:description" content="A Docker container on a Synology NAS that keeps Claude Code's Remote Control running for every repo, so a session started from your phone runs on the home network. With one task list for all of them.">
 <meta property="og:image" content="https://buildbox.thomassidor.com/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
@@ -23,7 +23,7 @@
   "@context": "https://schema.org",
   "@type": "SoftwareSourceCode",
   "name": "buildbox",
-  "description": "A Docker container on a Synology NAS that keeps Claude Code's Remote Control running for any number of repos, so a session started from a phone works on the home network.",
+  "description": "A Docker container on a Synology NAS that keeps Claude Code's Remote Control running for any number of repos, so a session started from a phone works on the home network. With one task list for all of them.",
   "url": "https://buildbox.thomassidor.com/",
   "codeRepository": "https://github.com/thomassidor/buildbox",
   "programmingLanguage": "Bash",
@@ -44,7 +44,7 @@
   <div class="wrap">
     <p class="brand"><img src="mark.svg" alt="" width="28" height="28"> buildbox</p>
     <h1>Claude Code, at home, while you're away.</h1>
-    <p class="lede">A Docker container on a Synology NAS that keeps a Claude Code <em>Remote Control</em> running for every repo on its list. Start a session from your phone, and its commands run on the home network: next to the devices, the LAN-only APIs and the tools that won't work through a cloud relay.</p>
+    <p class="lede">A Docker container on a Synology NAS that keeps a Claude Code <em>Remote Control</em> running for every repo on its list. Start a session from your phone, and its commands run on the home network: next to the devices, the LAN-only APIs and the tools that won't work through a cloud relay. What you think of on the way goes on <a href="#tasks">one list</a>, and comes back as pull requests.</p>
     <p class="cta">
       <a class="button" href="https://github.com/thomassidor/buildbox">Source on GitHub</a>
       <a class="button ghost" href="#setup">Set one up</a>
@@ -71,11 +71,11 @@
   <div class="grid">
     <article>
       <h3>One supervisor</h3>
-      <p><code>rc.sh supervise</code> is the container's command. It keeps a <code>claude remote-control</code> running in a tmux window per folder, restarts one that exits (with a backoff for one that keeps failing) and brings back a window that was closed. With a URL in <code>state/alert-url</code> (an ntfy topic or any webhook), it sends an alert when one keeps failing for 15 minutes, and again when it works.</p>
+      <p>It keeps a <code>claude remote-control</code> running for each folder, and restarts one that stops. When one keeps failing for 15 minutes, it can send you an alert (through ntfy or any webhook), and another once it works again.</p>
     </article>
     <article>
       <h3>Updates itself</h3>
-      <p>Every hour it runs <code>git pull --ff-only</code> on its own repo. When <code>rc.sh</code> changed, it restarts itself with the new one and leaves the sessions running. Pushing to <code>main</code> is the deploy.</p>
+      <p>Every hour it runs <code>git pull --ff-only</code> on its own repo. When <code>rc.sh</code> changed, it restarts itself with the new one and leaves the sessions running. Rather decide yourself? Pin it to a version in a settings repo of your own.</p>
     </article>
     <article>
       <h3>Logins survive</h3>
@@ -87,11 +87,7 @@
     </article>
     <article>
       <h3>Services</h3>
-      <p>A repo with <code>.buildbox/serve.sh</code> is also kept running as a web app, on a port in 4300-4399 that the container publishes on the NAS's address: a small internal tool, reachable from any device at home.</p>
-    </article>
-    <article>
-      <h3>A task queue</h3>
-      <p>Tell any session what should be done in which project, and it goes on one queue. Start the tasks you pick: each runs as a session of its own, in its own copy of the repo, and ends with a pull request. The session that started it tells you when it's done or needs you, and a finished one says DONE in the app's list, then moves to the archived sessions a minute later. In the projects you allow, what is left to put live follows by itself, in the project's own folder, and asks for your go before each change.</p>
+      <p>A repo with <code>.buildbox/serve.sh</code> is also kept running as a web app, on a port in 4300-4399 of the NAS: a small internal tool, reachable from any device at home.</p>
     </article>
     <article>
       <h3>Phone first</h3>
@@ -100,29 +96,45 @@
   </div>
 </section>
 
-<section class="wrap" id="commands">
-  <h2>The commands</h2>
-  <p>Everything is one plain bash script, with no dependencies beyond tmux, git, gh, node and claude.</p>
-  <dl class="cmds">
-    <dt><code>rc.sh clone &lt;git-url&gt; [name] [branch]</code></dt>
-    <dd>Clone a repo to <code>/work/&lt;name&gt;</code>, set it up and start its Remote Control.</dd>
-    <dt><code>rc.sh add &lt;repo&gt; &lt;name&gt; [branch]</code></dt>
-    <dd>A git worktree of a cloned repo on its own branch, with its own Remote Control.</dd>
-    <dt><code>rc.sh list</code></dt>
-    <dd>Every folder, and whether its Remote Control and service are running, or keep failing.</dd>
-    <dt><code>rc.sh logs &lt;folder&gt; [lines]</code></dt>
-    <dd>The end of a folder's screen, its service's, and its lines in the log.</dd>
-    <dt><code>rc.sh restart &lt;folder&gt; [remote-control]</code></dt>
-    <dd>Restart a folder's service, leaving its Remote Control alone. With <code>remote-control</code>, restart the Remote Control instead (its open sessions drop).</dd>
-    <dt><code>rc.sh remove &lt;folder&gt;</code></dt>
-    <dd>Stop its Remote Control and take it off the list. The folder stays.</dd>
-    <dt><code>rc.sh task</code></dt>
-    <dd>The task queue: add, list, start and finish tasks for any project. The sessions use it for you.</dd>
-    <dt><code>rc.sh login</code></dt>
-    <dd>The setup page's logins, in a terminal: Claude Code and the GitHub CLI, whichever is missing.</dd>
-    <dt><code>rc.sh install</code></dt>
-    <dd>Install what's missing: tmux, gh, Claude Code, python, code checkers, and opt-in extras such as a headless Chromium for renders.</dd>
-  </dl>
+<section class="wrap" id="tasks">
+  <h2>From a thought to a pull request</h2>
+  <p>You think of things to fix when you're nowhere near a keyboard. Tell any session, and it goes on one list for all your projects. Pick what starts, and each task becomes a Claude Code session of its own, which does the work, tests it and opens a pull request.</p>
+  <figure class="chat">
+    <figcaption>For example, in the Claude app</figcaption>
+    <p class="me"><span class="who">You: </span>Put on the list for web-app: the sign-up page is slow on a phone. And the smart-home app should show the battery level, with Opus.</p>
+    <p class="claude"><span class="who">Claude: </span>Added <strong>#12</strong> to web-app and <strong>#13</strong> to smart-home-app, which runs with Opus. Start them now?</p>
+    <p class="me"><span class="who">You: </span>Both</p>
+    <p class="claude"><span class="who">Claude: </span>Both are running. You can follow them in the app, and I'll tell you how they end.</p>
+    <p class="later">Later</p>
+    <p class="claude"><span class="who">Claude: </span><strong>#12</strong> is ready for review: the sign-up page no longer loads the map before you need it. <strong>#13</strong> has a question for you, in its own session.</p>
+  </figure>
+  <div class="grid two">
+    <article>
+      <h3>Nothing gets lost</h3>
+      <p>Any session takes a task for any project. It writes down what you want and how to tell it's done, so that someone who wasn't there can do it.</p>
+    </article>
+    <article>
+      <h3>Several at once</h3>
+      <p>Up to three tasks run side by side. Each has its own copy of the repo, so they don't get in each other's way, or in yours.</p>
+    </article>
+    <article>
+      <h3>In the right order</h3>
+      <p>A task can wait for another, also across projects: first the library, then the app that uses it.</p>
+    </article>
+    <article>
+      <h3>The right model for each</h3>
+      <p>Say <em>with Opus, effort high</em> for a hard one, or a smaller model for a simple one.</p>
+    </article>
+    <article>
+      <h3>You hear how it ends</h3>
+      <p>The session you started it from tells you when a pull request is ready, or when a task needs an answer. In the app, a finished one gets <strong>DONE</strong> before its name, and then moves to the archive.</p>
+    </article>
+    <article>
+      <h3>Up to putting it live</h3>
+      <p>What has to be deployed after the merge can follow as a <em>rollout</em>, in the project's own folder, where its tokens are. It asks for your go before each change to something live.</p>
+    </article>
+  </div>
+  <p class="after">You decide what starts: a task never runs just because it's on the list. Only rollouts can start by themselves, and only in the projects you name. <a href="https://github.com/thomassidor/buildbox#tasks">More about tasks</a></p>
 </section>
 
 <section class="wrap" id="setup">
@@ -143,11 +155,36 @@
     </li>
     <li>
       <h3>Start a session</h3>
-      <p>In the Claude app, pick the device <code>buildbox</code> and ask it something. Then say <em>Add my repo your-name/your-repo to the box</em>.</p>
+      <p>In the Claude app, pick the device <code>buildbox</code> and ask it something. Then say <em>Add my repo your-name/your-repo to the box</em>, and put your first task on the list.</p>
     </li>
   </ol>
   <p class="shot"><img src="setup.png" width="1260" height="1000" loading="lazy" alt="The setup page on a phone, three times: the setup code, Claude's login with a button and a place to paste a code, and GitHub's login with a short code."></p>
   <p>Another machine with Docker works the same way: <code>docker compose up -d</code> instead of the first two steps.</p>
+</section>
+
+<section class="wrap" id="commands">
+  <h2>The commands</h2>
+  <p>You rarely type these: ask a session, and it runs them for you. Everything is one plain bash script, with no dependencies beyond tmux, git, gh, node and claude.</p>
+  <dl class="cmds">
+    <dt><code>rc.sh clone &lt;git-url&gt; [name] [branch]</code></dt>
+    <dd>Clone a repo to <code>/work/&lt;name&gt;</code>, set it up and start its Remote Control.</dd>
+    <dt><code>rc.sh add &lt;repo&gt; &lt;name&gt; [branch]</code></dt>
+    <dd>A git worktree of a cloned repo on its own branch, with its own Remote Control.</dd>
+    <dt><code>rc.sh list</code></dt>
+    <dd>Every folder, and whether its Remote Control and service are running, or keep failing.</dd>
+    <dt><code>rc.sh logs &lt;folder&gt; [lines]</code></dt>
+    <dd>The end of a folder's screen, its service's, and its lines in the log.</dd>
+    <dt><code>rc.sh restart &lt;folder&gt; [remote-control]</code></dt>
+    <dd>Restart a folder's service, leaving its Remote Control alone. With <code>remote-control</code>, restart the Remote Control instead (its open sessions drop).</dd>
+    <dt><code>rc.sh remove &lt;folder&gt;</code></dt>
+    <dd>Stop its Remote Control and take it off the list. The folder stays.</dd>
+    <dt><code>rc.sh task ...</code></dt>
+    <dd><a href="#tasks">The task list</a>: add, list, start and finish tasks for any project.</dd>
+    <dt><code>rc.sh login</code></dt>
+    <dd>The setup page's logins, in a terminal: Claude Code and the GitHub CLI, whichever is missing.</dd>
+    <dt><code>rc.sh install</code></dt>
+    <dd>Install what's missing: tmux, gh, Claude Code, python, code checkers, and opt-in extras such as a headless Chromium for renders.</dd>
+  </dl>
 </section>
 
 <section class="wrap" id="trust">
@@ -159,8 +196,9 @@
     <li>Your own settings and notes can live in a private repo with buildbox as a submodule, so nothing about your network has to be public.</li>
     <li>A new box can only be claimed with the setup code from its container's log. There is no default password.</li>
     <li>Revoking the GitHub CLI's authorization on GitHub cuts the box off from your repos at once.</li>
-    <li>Services are published on the NAS's address only. Nothing is exposed to the internet unless you do it.</li>
+    <li>Services answer on your home network. Nothing is exposed to the internet unless you do it.</li>
   </ul>
+  <p>It still runs as root, with your logins on its disk. <a href="https://github.com/thomassidor/buildbox#security">What to know before you set one up</a></p>
 </section>
 
 <section class="wrap" id="related">
