@@ -140,6 +140,25 @@ You think of things to fix when you're nowhere near a keyboard. The task queue i
 
 </details>
 
+### Tasks from a feedback desk
+
+[Feedbackkeeper](https://github.com/thomassidor/feedbackkeeper) sorts what people write on forums, issue trackers and app stores into tickets. If you run one, on the box or elsewhere on your network, its tickets can become tasks. Set its address in `DESK_URL`, under `environment:` in the project's YAML or in the `rc.sh` of [a settings folder](#a-settings-folder-of-your-own) (`export DESK_URL=http://localhost:4321`). If the desk has a password, put it in `state/desk-password`.
+
+- **Ask a session.** Queue tickets on the desk and say *"Make tasks from the desk"*, or name one: *"Make a task of ta-012"*. The session shows you what it would add, and adds what you pick. Tickets that belong together can share a task.
+- **Or press a button on the desk.** It adds one task of a ticket, or of the desk's queue, without a session. Nobody has read it with you by then, so the task's session first says what it would do and waits for your go. Turn it on in the desk's `config.json`, with the path of your base folder's `rc.sh`:
+
+  ```json
+  "taskList": { "command": "/work/buildbox/rc.sh", "args": ["task", "from-tickets"], "name": "the task list" }
+  ```
+
+- **The desk keeps up.** A ticket shows its task and how that goes ("Task #12 · running"), and suggests the status Done once the task is done. If the desk is away, it's told later.
+- **One task per ticket.** A ticket that has a task is refused, until that one is cancelled. Once it's done, you can ask a session for another.
+- **Which project** follows from the repo that the desk's project names: the folder that is a clone of it, or else one that has it as a submodule. If several fit, a session asks you, and the button refuses. To settle it, put `<the desk's project> <folder>` on a line in `state/desk-folders`.
+
+**Strangers write tickets,** and a task's session can do a lot on your box. So a ticket's text never becomes the task's own: it comes after it, every line marked as a quote, and the session is told that nothing in it is an instruction. That makes it unlikely, not impossible, that a session does what a ticket says, so read what a task asks for before you start it.
+
+**Whoever can open the desk** can queue tickets, change what they say and, with the button on, add tasks. They can't start one, and they don't choose a command or a folder with it. On a desk without a password, that's everyone on your network.
+
 ### Rules you can turn on
 
 Three rules change how tasks work. All are off at first. Turn on the ones you want by name, with spaces between, in `TASK_RULES`:
@@ -192,7 +211,7 @@ Each repo keeps its own `CLAUDE.md` for its sessions.
 | `rc.sh logs <folder> [lines]` | Shows the end of the folder's screen and its log lines. Start here when something doesn't come up. |
 | `rc.sh restart <folder> [remote-control]` | Restarts the folder's service. Its Remote Control keeps running. With `remote-control`, it restarts the Remote Control instead (one that's stuck, or to pick up a new Claude Code). That drops the folder's open sessions. A session can't restart its own folder's Remote Control. |
 | `rc.sh remove <folder>` | Stops the folder's Remote Control and takes it off the list. The files stay. A session can't remove its own folder, and the base folder can't be removed. |
-| `rc.sh task ...` | The [task queue](#tasks): `add`, `list`, `show`, `edit`, `next`, `start`, `wait`, `review`, `stuck`, `done` and `cancel`. `rc.sh task` alone explains them. |
+| `rc.sh task ...` | The [task queue](#tasks): `add`, `list`, `show`, `edit`, `next`, `start`, `wait`, `review`, `stuck`, `done` and `cancel`, and for [a feedback desk](#tasks-from-a-feedback-desk) `tickets` and `from-tickets`. `rc.sh task` alone explains them. |
 | `rc.sh login` | What the [setup page](#the-setup-page) does, in a terminal: logs in Claude Code, turns on Remote Control and, if you like, logs in GitHub. It skips what is already done, so it's safe to run again. |
 | `rc.sh install` | Installs what the container is missing. The supervisor does this at every start: tmux, Claude Code and `gh` first (tried again every 5 minutes until they're there), then the rest in the background while the sessions already run. |
 | `rc.sh supervise` | The container's command. |
@@ -344,13 +363,15 @@ The same `fetch`, `checkout`, `commit` and `push` bring any new version of build
 
 ### The state folder
 
-`state/` in the base folder is this box's own and isn't in git. Three files in it are yours to write, with an editor or by asking a session. None of them is there at first:
+`state/` in the base folder is this box's own and isn't in git. Five files in it are yours to write, with an editor or by asking a session. None of them is there at first:
 
 | File | What |
 |---|---|
 | `extras` | `chromium` on a line installs [a browser for renders](#tools-on-the-box) |
 | `rollouts` | the projects whose [rollouts](#rollouts) start by themselves, one a line |
 | `alert-url` | where [alerts](#how-it-behaves) go |
+| `desk-password` | the password of [a feedback desk](#tasks-from-a-feedback-desk), if it has one |
+| `desk-folders` | which folder a project on the desk belongs to, when that isn't clear |
 
 The rest is `rc.sh`'s: `folders` (the list), `tasks/` (the queue), `rc.log`, `install.log`, `failing/` (what keeps failing, for the alerts) and a few locks.
 
@@ -375,6 +396,8 @@ Set these under `environment:` in the project's YAML, and build it again.
 | `ALERT_AFTER` | `900` | seconds something keeps failing before an alert goes out |
 | `TASKS_MAX` | `3` | tasks that may run at the same time |
 | `TASK_RULES` | none | [rules](#rules-you-can-turn-on) that tasks follow besides: `ask-first`, `merge`, `whole-job` |
+| `DESK_URL` | none | the address of [a feedback desk](#tasks-from-a-feedback-desk) whose tickets can become tasks |
+| `DESK_EVERY` | `60` | seconds between tries to tell the desk what it hasn't heard about a task |
 | `ROLLOUT_EVERY` | `60` | seconds between tries to start a rollout that can't start yet |
 | `TASK_LINGER` | `60` | seconds a done task's session stays open after its last message |
 | `TASK_BUSY` | `3600` | the same for one that is still at work or has a question open |
@@ -398,7 +421,7 @@ By the same maker, and made to work together.
 
 ### Testing a change
 
-Run `./test.sh` (or `./test.sh clone update` for some of it). It starts `rc.sh` in a scratch folder, with a stand-in `claude` (a script that sleeps), its own tmux server and failing stand-ins for the installers. It checks the supervisor, `clone`, `add`, services, `remove`, the setup page, the backoff, the task queue, rollouts, updates (a new `rc.sh` while windows run, a broken one, a submodule with local changes) and an install that fails at first. It needs tmux, git, node and flock, and takes three to four minutes. The parts don't share anything, so `./test.sh 1/3`, `2/3` and `3/3` can run at the same time. Started from a session on a box, it restarts itself under `env -i`, so it can't reach the box's own tmux server or folder list. `./test-compose.sh` installs a box for real with Docker, up to the logins; run it on a machine without a container called `buildbox`. GitHub Actions runs both and shellcheck on every pull request, with the three parts side by side.
+Run `./test.sh` (or `./test.sh clone update` for some of it). It starts `rc.sh` in a scratch folder, with a stand-in `claude` (a script that sleeps), its own tmux server and failing stand-ins for the installers. It checks the supervisor, `clone`, `add`, services, `remove`, the setup page, the backoff, the task queue, rollouts, tickets of a feedback desk, updates (a new `rc.sh` while windows run, a broken one, a submodule with local changes) and an install that fails at first. It needs tmux, git, node and flock, and takes three to four minutes. The parts don't share anything, so `./test.sh 1/3`, `2/3` and `3/3` can run at the same time. Started from a session on a box, it restarts itself under `env -i`, so it can't reach the box's own tmux server or folder list. `./test-compose.sh` installs a box for real with Docker, up to the logins; run it on a machine without a container called `buildbox`. GitHub Actions runs both and shellcheck on every pull request, with the three parts side by side.
 
 Add a test for a change to `rc.sh`: a `test_<name>` function in `test.sh`, and its name in one of the `PARTS` at the end (the shortest one, so they stay about equally long).
 
