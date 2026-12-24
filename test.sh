@@ -544,8 +544,9 @@ test_kept() {
   local dir="$STATE_DIR/tasks" src="$T/src/kept" moved new unpushed bare id
   tree() { echo "$WORK/.tasks/kept-$1"; }
   gone() { [ "$(cat "$dir/$1/tidied")" = yes ] && [ ! -e "$(tree "$1")" ]; }
-  # Without a lockfile, the packages are installed without making one, which would be a change.
-  printf '#!/bin/sh\necho "$@" >> "%s/npm-args"\ncase " $* " in *" --no-package-lock "*) ;; *) touch package-lock.json ;; esac\n' "$T" > "$T/bin/npm"
+  # Without a lockfile, the packages are installed without making one, which would be a change. As the real one,
+  # the stand-in makes one only in a project: the supervisor's own installs run in the folder the tests are run from.
+  printf '#!/bin/sh\necho "$@" >> "%s/npm-args"\ncase " $* " in *" --no-package-lock "*) ;; *) [ ! -f package.json ] || touch package-lock.json ;; esac\n' "$T" > "$T/bin/npm"
   make_repo kept-lib; echo two >> "$T/src/kept-lib/README"; git -C "$T/src/kept-lib" commit -qam two
   make_repo kept "package.json={}"
   git -C "$src" submodule add -q "$T/src/kept-lib" ext 2>/dev/null; git -C "$src" commit -qm ext
