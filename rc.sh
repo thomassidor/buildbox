@@ -994,7 +994,7 @@ task_add() {
 }
 
 task_edit() {
-  local id="$1" opt_after opt_base opt_model opt_effort opt_kind opt_tickets opt_again rest tickets="" ticket_text=""; shift
+  local id="$1" opt_after opt_base opt_model opt_effort opt_kind opt_tickets opt_again rest had tickets="" ticket_text=""; shift
   task_options "$@"
   [ -n "${rest[0]:-}" ] || die "usage: rc.sh task edit <id> <title> [details | -] [--after ...] [--base ...] [--model ...] [--effort ...] [--rollout | --no-rollout]"
   [ "${rest[1]:-}" != - ] || rest[1]="$(cat)"
@@ -1007,7 +1007,7 @@ task_edit() {
     # shellcheck disable=SC2086
     ticket_take $opt_tickets
     task_set "$id" ticket-text "$(task_get "$id" ticket-text)"$'\n\n'"$ticket_text"
-    task_set "$id" tickets "$(echo $(task_get "$id" tickets) "$tickets")"
+    had="$(task_get "$id" tickets)"; task_set "$id" tickets "${had:+$had }$tickets"
     task_unset "$id" desk-told; tell_desk "$id" || echo "the desk doesn't know yet; it's told as soon as that works" >&2
   fi
   task_set "$id" title "${rest[0]//$'\n'/ }"

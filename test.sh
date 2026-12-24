@@ -446,8 +446,6 @@ test_task() {
   check "it has them too" test "$(sed -n '/^--session-id$/,$p' "$T/task-args" | grep -xcE -- '--model|opus|--effort|max')" = 4
 }
 
-# The optional rules of task-rules/, which TASK_RULES turns on: for ordinary tasks, not for rollouts.
-# shellcheck disable=SC2317,SC2329  # its helpers are called through check and eventually
 # A stand-in for the feedback desk, with the tickets of $T/desk.json, on the port it writes to $T/desk-port. What it's
 # told goes to $T/desk-told; while $T/desk-down is there it hangs up. With $T/desk-locked it wants the password.
 start_desk() {
@@ -573,6 +571,8 @@ test_tickets() {
   refuses "without a desk, tickets say what to set" "DESK_URL" task tickets
 }
 
+# The optional rules of task-rules/, which TASK_RULES turns on: for ordinary tasks, not for rollouts.
+# shellcheck disable=SC2317,SC2329  # its helpers are called through check and eventually
 test_rules() {
   local a b c ask="Ask before you begin" merge="Merge your own pull request" whole="Do the whole job"
   add() { rc task add "$@" | sed -n 's/^#\([0-9]*\) queued.*/\1/p'; }
