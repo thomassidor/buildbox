@@ -7,8 +7,8 @@ ENV NODE_ENV=production PLAYWRIGHT_BROWSERS_PATH=/browsers BROWSER_DIR=/data HOM
 COPY package.json package-lock.json .npmrc ./
 RUN npm ci --omit=dev && npm cache clean --force
 # Chromium of the version this playwright-core drives, with its libraries and fonts; Xvfb is its screen, openssl makes
-# the sign-in page's certificate
-RUN apt-get update && apt-get install -y --no-install-recommends openssl xvfb \
+# the sign-in page's certificate, poppler reads PDFs
+RUN apt-get update && apt-get install -y --no-install-recommends openssl poppler-utils xvfb \
   && node node_modules/playwright-core/cli.js install --with-deps --no-shell chromium && rm -rf /var/lib/apt/lists/* /tmp/*
 COPY *.mjs screen.html ./
 RUN mkdir -p /data && chown node:node /data && chmod 700 /data
