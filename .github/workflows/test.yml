@@ -1,4 +1,4 @@
-# rc.sh's tests (test.sh, a stand-in claude in a scratch folder), a real install (test-compose.sh) and shellcheck, on every push and pull request.
+# rc.sh's tests (test.sh, a stand-in claude in a scratch folder), a real install (test-compose.sh), shellcheck and the browser's tests, on every push and pull request.
 name: test
 on:
   push:
@@ -37,3 +37,21 @@ jobs:
         env:
           URL: ${{ github.event.pull_request.head.repo.clone_url || format('{0}/{1}.git', github.server_url, github.repository) }}
           BRANCH: ${{ github.head_ref || github.ref_name }}
+  # browser/: its tests with the runner's Chrome, then its image, started as browser/compose.yaml does.
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: browser
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm test
+        env:
+          BROWSER_EXE: /usr/bin/google-chrome
+      - run: docker build -t buildbox-browser .
+      - run: node check-image.mjs buildbox-browser

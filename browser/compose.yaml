@@ -1,0 +1,29 @@
+# The browser beside the box. README.md in this folder says what it is and how to fill in the three values; none of
+# them is a password. Synology: Container Manager → Project → Create, path docker/buildbox-browser, paste all of this.
+services:
+  browser:
+    image: ghcr.io/thomassidor/buildbox-browser:latest
+    container_name: buildbox-browser
+    restart: unless-stopped
+    init: true
+    environment:
+      # The public key of the project that gives passes. More than one: with commas.
+      BROWSER_KEYS: ""
+      # What connect.mjs printed.
+      BROWSER_TOKEN: ""
+      # The sign-in page as your phone reaches it, with the NAS's address: https://192.168.1.10:4450
+      BROWSER_PAGE: ""
+    ports:
+      - "4450:4450"  # the sign-in page, only there for the minutes it's asked for
+      - "4451:4451"  # for the sessions on the box, with their token
+    volumes:
+      - profile:/data  # the browser's profile, with your sign-ins
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 2500m
+volumes:
+  profile:

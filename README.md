@@ -250,6 +250,7 @@ Open sessions pick up changes when they restart.
 - **Python** with Pillow.
 - **knip** (unused files, exports and dependencies) and **jscpd** (copy-pasted code), for any JavaScript or TypeScript repo. Many NAS CPUs lack AVX2, which crashes knip's native parser ("Illegal instruction"). On those, `rc.sh` swaps in its WebAssembly build. Node's warning that WASI is experimental is harmless.
 - **Chromium**, opt-in, because it is a large download. Add the line `chromium` to `state/extras`. This installs Playwright's headless Chromium with its libraries and common fonts. It's on the PATH as `chromium`, a link to the `chromium-render` wrapper, so scripts written for Chrome or Edge work with it. Text renders differently on Linux, so images match each other but not images made on Windows or macOS.
+- **A browser signed in to your sites**, opt-in, in a container of its own beside the box. Agents read websites that need your sign-in there, within the limits a project sets. You sign in yourself, from your phone. [browser/README.md](browser/README.md) has what it is and how to set it up.
 
 Install output goes to `state/install.log`.
 
@@ -279,7 +280,7 @@ The box runs everything as root, in auto mode, next to a GitHub login. Know what
 - **Rules for tasks are instructions, not locks.** That a task doesn't merge its work or start other tasks (or, with [`TASK_RULES`](#rules-you-can-turn-on), when it may merge or deploy), and that a [rollout](#rollouts) asks before it changes something live, is what their sessions are told. Put what must never happen unasked in the project's permission rules, or in branch protection on GitHub.
 - **Services have no login.** Ports 4300-4399 are published on all the NAS's addresses, and Docker's published ports can bypass the NAS's own firewall. Keep them off the internet (no port forwarding on the router) and give a service its own login if your network isn't only yours.
 - **The logins are files on the volume.** `home/` in the project folder holds the GitHub token and Claude Code's login. Anyone who can open that shared folder, or a backup or synced copy of it, can read them. Limit who has access to it.
-- **Chromium runs without its sandbox** (as root it starts no other way). Render your own pages with it, not untrusted ones.
+- **Chromium runs without its sandbox** (as root it starts no other way). Render your own pages with it, not untrusted ones. [The browser for sites you're signed in to](browser/README.md) is another one, in a container of its own.
 
 ## A settings folder of your own
 
@@ -424,6 +425,10 @@ By the same maker, and made to work together.
 Run `./test.sh` (or `./test.sh clone update` for some of it). It starts `rc.sh` in a scratch folder, with a stand-in `claude` (a script that sleeps), its own tmux server and failing stand-ins for the installers. It checks the supervisor, `clone`, `add`, services, `remove`, the setup page, the backoff, the task queue, rollouts, tickets of a feedback desk, updates (a new `rc.sh` while windows run, a broken one, a submodule with local changes) and an install that fails at first. It needs tmux, git, node and flock, and takes three to four minutes. The parts don't share anything, so `./test.sh 1/3`, `2/3` and `3/3` can run at the same time. Started from a session on a box, it restarts itself under `env -i`, so it can't reach the box's own tmux server or folder list. `./test-compose.sh` installs a box for real with Docker, up to the logins; run it on a machine without a container called `buildbox`. GitHub Actions runs both and shellcheck on every pull request, with the three parts side by side.
 
 Add a test for a change to `rc.sh`: a `test_<name>` function in `test.sh`, and its name in one of the `PARTS` at the end (the shortest one, so they stay about equally long).
+
+### The browser
+
+`browser/` is the one part with npm packages and an image of its own. The box doesn't run it. [Its README](browser/README.md#testing-a-change) says how to test it.
 
 ### Website
 
