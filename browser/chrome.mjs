@@ -133,12 +133,20 @@ export class Browser {
   /** One thing at a time in a tab. */
   #turn(t, fn) { const p = t.queue.then(fn); t.queue = p.catch(() => {}); return p; }
 
+  /** Is there a tab to open a page in? Throws when not: asked before a pass is used up. */
+  async room(tabId = null) {
+    if (tabId != null) this.tab(tabId);
+    else {
+      for (const [id, x] of this.tabs) if (Date.now() - x.last > TAB_IDLE_MS) await this.closeTab(id);
+      if (this.tabs.size >= MAX_TABS) throw new BrowserError(`There are ${MAX_TABS} tabs open already. Close one of yours, or open this page in it (tab). The pass is still good.`);
+    }
+  }
+
   /** Open the page of a pass (what passChecker returned), in a tab of its own or in `tab`. */
   async open(pass, tabId = null) {
+    await this.room(tabId);
     let t = tabId == null ? null : this.tab(tabId);
     if (!t) {
-      for (const [id, x] of this.tabs) if (Date.now() - x.last > TAB_IDLE_MS) await this.closeTab(id);
-      if (this.tabs.size >= MAX_TABS) throw new BrowserError(`There are ${MAX_TABS} tabs open already. Close one of yours, or open this page in it (tab).`);
       const id = this.next++;
       t = { id, last: Date.now(), queue: Promise.resolve(), grant: null, refused: null };
       this.tabs.set(id, t);
@@ -147,6 +155,8 @@ export class Browser {
     }
     return this.#turn(t, async () => {
       t.refused = null;
+      // the same address but for what follows #, such as another page of a PDF (#page=12): Chrome would stay where it is
+      if (plain(t.page.url()) === plain(pass.url)) await t.page.goto('about:blank').catch(() => {});
       t.grant = { url: plain(pass.url), domains: pass.domains, id: null };
       const err = await t.page.goto(pass.url, { waitUntil: 'load', timeout: 45_000 }).then(() => null, (e) => e);
       await wait(700);

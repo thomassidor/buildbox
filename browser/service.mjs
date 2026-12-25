@@ -37,8 +37,8 @@ export async function startService({ keys, tokenHash, dir, port = 4451, screenPo
   let screen = null;
 
   const mcp = createMcp({ name: 'buildbox-browser', version, instructions: INSTRUCTIONS, tools: [
-    tool('open', 'Open one page, with a pass for it from the project you work for. Answers with the page as text, a [ref=…] for each link, button and field, and the number of its tab.',
-      { pass: PASS, tab: { ...TAB, description: 'Open it in this tab of yours instead of a new one.' } }, ['pass'], async ({ pass, tab = null }) => { const p = check(pass); return browser.open(p, tab); }),
+    tool('open', 'Open one page, with a pass for it from the project you work for. Answers with the page as text, a [ref=…] for each link, button and field, and the number of its tab. A PDF has no text here: look shows it, one page at a time (#page=12 at the end of the address, in the pass, opens page 12).',
+      { pass: PASS, tab: { ...TAB, description: 'Open it in this tab of yours instead of a new one.' } }, ['pass'], async ({ pass, tab = null }) => { await browser.room(tab); return browser.open(check(pass), tab); }),
     tool('read', 'Read a tab again, as it is now: the next part of a long page (from), or only the lines around a word (find).',
       { tab: TAB, from: { type: 'integer' }, find: { type: 'string' } }, ['tab'], ({ tab, from = 0, find = null }) => browser.read(tab, { from, find }), { readOnlyHint: true }),
     tool('fill', 'Write in the fields of a form (a choice in a list by its text; true or false for a box to tick). Not for signing in: that is refused.',
