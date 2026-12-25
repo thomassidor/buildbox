@@ -23,6 +23,7 @@ const INSTRUCTIONS = 'A browser beside the box, where the owner is signed in to 
   + 'the project\'s own instructions say how to get one, and what to do when a site refuses or is signed out. '
   + 'sign_in_page and forget_sign_ins are for the owner: call them only when the owner asks, and never look at, or ask for, a password or the page\'s code.';
 
+const jpeg = (b) => ({ data: b.toString('base64'), mimeType: 'image/jpeg' });
 const REF = { type: 'string', description: 'What the page\'s text shows in [ref=…], such as e12.' };
 const TAB = { type: 'integer', description: 'The number of the tab, from open.' };
 const PASS = { type: 'string', description: 'The pass that the project\'s tool gave you, unchanged.' };
@@ -37,16 +38,23 @@ export async function startService({ keys, tokenHash, dir, port = 4451, screenPo
   let screen = null;
 
   const mcp = createMcp({ name: 'buildbox-browser', version, instructions: INSTRUCTIONS, tools: [
-    tool('open', 'Open one page, with a pass for it from the project you work for. Answers with the page as text, a [ref=…] for each link, button and field, and the number of its tab. A PDF has no text here: look shows it, one page at a time (#page=12 at the end of the address, in the pass, opens page 12).',
+    tool('open', 'Open one page, with a pass for it from the project you work for. Answers with the page as text, a [ref=…] for each link, button and field, and the number of its tab. A PDF is kept in full while its tab is open: read and look then show any page of it, and nothing more is asked of the site.',
       { pass: PASS, tab: { ...TAB, description: 'Open it in this tab of yours instead of a new one.' } }, ['pass'], async ({ pass, tab = null }) => { await browser.room(tab); return browser.open(check(pass), tab); }),
-    tool('read', 'Read a tab again, as it is now: the next part of a long page (from), or only the lines around a word (find).',
-      { tab: TAB, from: { type: 'integer' }, find: { type: 'string' } }, ['tab'], ({ tab, from = 0, find = null }) => browser.read(tab, { from, find }), { readOnlyHint: true }),
+    tool('read', 'Read a tab again, as it is now: the next part of a long page (from), or only the lines around a word (find). Of a PDF: the text of one page (page), or every place where a word is in the whole book (find).',
+      { tab: TAB, from: { type: 'integer' }, find: { type: 'string' }, page: { type: 'integer', description: 'The page of a PDF, counted from 1.' } }, ['tab'], ({ tab, from = 0, find = null, page = null }) => browser.read(tab, { from, find, page }), { readOnlyHint: true }),
     tool('fill', 'Write in the fields of a form (a choice in a list by its text; true or false for a box to tick). Not for signing in: that is refused.',
       { tab: TAB, fields: { type: 'array', items: { type: 'object', properties: { ref: REF, value: { type: 'string' } }, required: ['ref', 'value'] } } }, ['tab', 'fields'], ({ tab, fields }) => browser.fill(tab, fields)),
     tool('click', 'Press a link, a button or anything else on the page. When it leads to another page it is stopped, and the answer says which: get a pass for that address, then open it with the pass, or, for a form, click again with the pass.',
       { tab: TAB, ref: REF, pass: PASS }, ['tab', 'ref'], ({ tab, ref, pass = null }) => browser.click(tab, ref, pass ? check(pass) : null)),
-    tool('look', 'A picture of the tab as it shows now, of one part of it (ref), or of the whole page (full). It is not kept.',
-      { tab: TAB, ref: REF, full: { type: 'boolean' } }, ['tab'], async ({ tab, ref = null, full = false }) => ({ text: `tab ${tab}`, image: { data: (await browser.look(tab, { ref, full })).toString('base64'), mimeType: 'image/jpeg' } }), { readOnlyHint: true }),
+    tool('look', 'A picture of the tab as it shows now (1280 by 1000), of one part of it (ref), of the whole page (full), or of an area of the window drawn larger (area): use that to read small writing. It is not kept.',
+      { tab: TAB, ref: REF, full: { type: 'boolean' }, page: { type: 'integer', description: 'The page of a PDF, counted from 1.' }, area: { type: 'array', items: { type: 'number' }, description: '[x, y, width, height] in the picture of the window, or of that page of the PDF. The smaller the area, the larger it is drawn.' } }, ['tab'], async ({ tab, ref = null, full = false, area = null, page = null }) => ({ text: `tab ${tab}`, image: jpeg(await browser.look(tab, { ref, full, area, page })) }), { readOnlyHint: true }),
+    tool('act', 'Work with the page by hand, for a viewer of scans or a map, where the parts have no ref: steps in order, at places in the picture of the window. Answers with a picture of how it looks afterwards. Turning to another image in a viewer is a page to the archive: do first what your project says about that. A step that leads to another page is stopped as with click; do it again with a pass.',
+      { tab: TAB, pass: PASS, steps: { type: 'array', items: { type: 'object', properties: {
+        do: { type: 'string', enum: ['click', 'double_click', 'hover', 'scroll', 'drag', 'key', 'type', 'wait'] },
+        at: { type: 'array', items: { type: 'number' }, description: '[x, y] in the picture of the window. A scroll without it is in the middle.' }, to: { type: 'array', items: { type: 'number' }, description: 'Where a drag ends.' },
+        down: { type: 'number', description: 'Pixels to scroll; negative is up. Many viewers zoom with it.' }, right: { type: 'number' }, ctrl: { type: 'boolean', description: 'Hold Ctrl while scrolling: zooms in some viewers.' },
+        key: { type: 'string', description: 'Such as PageDown, ArrowRight, + or Enter.' }, text: { type: 'string', description: 'What to type where the cursor is.' }, seconds: { type: 'number' } }, required: ['do'] } } }, ['tab', 'steps'],
+      async ({ tab, steps, pass = null }) => { browser.tab(tab); const r = await browser.act(tab, steps, pass ? check(pass) : null); return { text: r.text, image: jpeg(r.picture) }; }),
     tool('close', 'Close a tab.', { tab: TAB }, ['tab'], async ({ tab }) => { await browser.closeTab(tab); return 'Closed.'; }),
     tool('sign_in_page', 'For the owner, when they ask for it: opens the page where they sign in to a site themselves, from a phone or computer at home. Give them the address from the answer. The code is only in the browser container\'s log, where they read it themselves. It closes by itself. Never ask for a password, and never write one down.',
       { sites: { type: 'array', items: { type: 'string' }, description: 'The https addresses to open there, such as https://archive.example/.' }, minutes: { type: 'integer', description: 'How long it stays open (5 to 60; default 20).' } }, [],

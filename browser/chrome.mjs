@@ -7,12 +7,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { startEgress } from './egress.mjs';
+import { pdfInfo, pdfText, pdfPicture } from './pdf.mjs';
 
 const IDLE_MS = 5 * 60_000;        // Chrome closes after this long without a tab
 const TAB_IDLE_MS = 20 * 60_000;   // a tab whose agent is gone
-const MAX_TABS = 6;
+const MAX_TABS = 9;                // several agents at once, a few each
+const WIDTH = 1280, HEIGHT = 1000; // the window, which the pictures and act's places are measured in
 const PART = 18_000;               // characters of a page in one answer
 const CHECK = /too many requests|unusual traffic|are you a robot|verify(ing)? (that )?you are (a )?human|not a bot|captcha|access denied|request (was )?blocked/i;
+const PDF_MAX = 400 * 1024 * 1024;
+const PATIENCE = 40_000;           // how long an answer waits for a PDF that is on its way
+const mb = (n) => `${(n / 1048576).toFixed(n < 10485760 ? 1 : 0)} MB`;
+const KEYS = new Set(['Enter', 'Tab', 'Escape', 'Backspace', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', 'Space', '+', '-', 'Control+a']);
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const plain = (u) => { try { const x = new URL(u); x.hash = ''; return x.href; } catch { return String(u); } };
 const samePage = (a, b) => { try { const x = new URL(a), y = new URL(b); return x.origin === y.origin && x.pathname === y.pathname; } catch { return false; } };
@@ -29,6 +35,9 @@ export class Browser {
     Object.assign(this, { dir, exe, headless, local, log, idleMs, tabs: new Map(), next: 1, ctx: null, starting: null, mine: new Set(), making: 0, held: 0, onStray: null });
   }
 
+  /** Where the PDFs of open tabs are. */
+  get #files() { return `${this.dir}-files`; }
+
   /** The browser's context, started when there is none. */
   async context() {
     clearTimeout(this.idle);
@@ -42,10 +51,11 @@ export class Browser {
     fs.mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     // a Chrome that was cut off leaves these, and the next one then thinks that the profile is in use elsewhere
     for (const f of ['SingletonLock', 'SingletonSocket', 'SingletonCookie']) fs.rmSync(path.join(this.dir, f), { force: true });
+    fs.rmSync(this.#files, { recursive: true, force: true });   // PDFs of a run that was cut off
     this.egress = await startEgress({ local: this.local });
     const env = { ...process.env };
     if (!this.headless && !env.DISPLAY && process.platform === 'linux') env.DISPLAY = await this.#screen();
-    const options = { ...(this.exe ? { executablePath: this.exe } : {}), headless: this.headless, env, viewport: { width: 1280, height: 1000 }, acceptDownloads: false,
+    const options = { ...(this.exe ? { executablePath: this.exe } : {}), headless: this.headless, env, viewport: { width: WIDTH, height: HEIGHT }, acceptDownloads: false,
       proxy: { server: `http://127.0.0.1:${this.egress.port}` },
       args: ['--disable-dev-shm-usage', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp'] };
     let ctx;
@@ -151,17 +161,20 @@ export class Browser {
       t = { id, last: Date.now(), queue: Promise.resolve(), grant: null, refused: null };
       this.tabs.set(id, t);
       try { t.page = await this.page(); await this.#guard(t); } catch (e) { this.tabs.delete(id); this.#rest(); throw e; }
-      t.page.on('close', () => { this.tabs.delete(id); this.#rest(); });
+      t.page.on('close', () => { this.tabs.delete(id); this.#dropPdf(t); this.#rest(); });
     }
     return this.#turn(t, async () => {
       t.refused = null;
-      // the same address but for what follows #, such as another page of a PDF (#page=12): Chrome would stay where it is
+      // another page of the PDF that is here
+      if (t.pdf?.ready && plain(t.page.url()) === plain(pass.url)) { t.at = pass.url; return this.#view(t); }
+      // the same address but for what follows #, such as #page=12: Chrome would stay where it is
       if (plain(t.page.url()) === plain(pass.url)) await t.page.goto('about:blank').catch(() => {});
       t.grant = { url: plain(pass.url), domains: pass.domains, id: null };
+      t.at = pass.url;
       const err = await t.page.goto(pass.url, { waitUntil: 'load', timeout: 45_000 }).then(() => null, (e) => e);
-      await wait(700);
+      await wait(t.pdf ? 0 : 700);
       t.grant = null;
-      if (err && !t.refused && !/timeout/i.test(err.message)) throw new BrowserError(`The page did not open: ${String(err.message).split('\n')[0].replace(/^page\.goto: /, '')}`);
+      if (err && !t.refused && !t.pdf && !/timeout/i.test(err.message)) throw new BrowserError(`The page did not open: ${String(err.message).split('\n')[0].replace(/^page\.goto: /, '')}`);
       return this.#view(t);
     });
   }
@@ -171,6 +184,7 @@ export class Browser {
     const cdp = t.cdp = await this.ctx.newCDPSession(t.page);
     const main = (await cdp.send('Page.getFrameTree')).frameTree.frame.id;
     cdp.on('Fetch.requestPaused', (e) => {
+      if (e.responseStatusCode !== undefined || e.responseErrorReason) return void this.#answered(t, e, main);
       const g = t.grant, url = plain(e.request.url);
       let ok = e.frameId !== main;
       if (!ok && g) {
@@ -181,10 +195,85 @@ export class Browser {
       if (!ok) t.refused = url;
       cdp.send(...(ok ? ['Fetch.continueRequest', { requestId: e.requestId }] : ['Fetch.failRequest', { requestId: e.requestId, errorReason: 'Aborted' }])).catch(() => {});
     });
-    await cdp.send('Fetch.enable', { patterns: [{ resourceType: 'Document', requestStage: 'Request' }] });
+    await cdp.send('Fetch.enable', { patterns: [{ resourceType: 'Document', requestStage: 'Request' }, { resourceType: 'Document', requestStage: 'Response' }] });
   }
 
-  async #view(t, { from = 0, find = null } = {}) {
+  /** A page has answered. A PDF is kept as a file, and the tab gets a small page in its place; all else goes through. */
+  async #answered(t, e, main) {
+    const requestId = e.requestId, header = (n) => e.responseHeaders?.find((h) => h.name.toLowerCase() === n)?.value || '';
+    const redirect = e.responseStatusCode >= 300 && e.responseStatusCode < 400;
+    if (e.frameId === main && !redirect) this.#dropPdf(t);
+    const named = /\.pdf\b/i.test(header('content-disposition')) || /\.pdf$/i.test(plain(e.request.url).split('?')[0]);
+    const isPdf = /^application\/(x-)?pdf\b/i.test(header('content-type')) || (named && /^(application|binary)\/(octet-stream|force-download|download)/i.test(header('content-type')));
+    if (e.frameId !== main || e.responseStatusCode !== 200 || !isPdf) return void t.cdp.send('Fetch.continueRequest', { requestId }).catch(() => {});
+    const pdf = t.pdf = { file: path.join(this.#files, `${t.id}-${Date.now()}.pdf`), since: Date.now(), got: 0, size: Number(header('content-length')) || 0, ready: false, error: null };
+    pdf.done = this.#keep(t, pdf, requestId).then(() => { pdf.ready = true; }, (err) => { pdf.error = String(err.message).split('\n')[0]; fs.rmSync(pdf.file, { force: true }); }).then(() => {
+      const html = '<!doctype html><title>PDF</title><p>A PDF, kept by the browser: read and look show its pages.</p>';
+      return t.cdp.send('Fetch.fulfillRequest', { requestId, responseCode: 200, responseHeaders: [{ name: 'Content-Type', value: 'text/html; charset=utf-8' }], body: Buffer.from(html).toString('base64') }).catch(() => {});
+    });
+  }
+
+  async #keep(t, pdf, requestId) {
+    if (pdf.size > PDF_MAX) throw new Error(`it is ${mb(pdf.size)}, over the limit of ${mb(PDF_MAX)}`);
+    fs.mkdirSync(this.#files, { recursive: true, mode: 0o700 });
+    const { stream } = await t.cdp.send('Fetch.takeResponseBodyAsStream', { requestId });
+    const out = await fs.promises.open(pdf.file, 'w', 0o600);
+    try {
+      for (;;) {
+        if (t.pdf !== pdf) throw new Error('the tab went on to something else');
+        const { data, base64Encoded, eof } = await t.cdp.send('IO.read', { handle: stream, size: 1 << 20 });
+        const b = Buffer.from(data, base64Encoded ? 'base64' : 'latin1');
+        await out.write(b);
+        pdf.got += b.length;
+        if (pdf.got > PDF_MAX) throw new Error(`it is over the limit of ${mb(PDF_MAX)}`);
+        if (eof) break;
+      }
+    } finally { await out.close(); t.cdp.send('IO.close', { handle: stream }).catch(() => {}); }
+    Object.assign(pdf, await pdfInfo(pdf.file));
+    if (!pdf.pages) throw new Error('it has no pages');
+  }
+
+  #dropPdf(t) { const p = t.pdf; t.pdf = null; if (p) fs.rm(p.file, { force: true }, () => {}); }
+
+  /** The tab's PDF, once it is here; null when the tab has none. */
+  async #pdf(t) {
+    const p = t.pdf;
+    if (!p) return null;
+    // the time that opening it took counts: an answer that takes too long is lost to the one who asked
+    const left = p.asked ? PATIENCE : Math.max(0, PATIENCE - (Date.now() - p.since));
+    p.asked = true;
+    await Promise.race([p.done, wait(left)]);
+    if (p.error) throw new BrowserError(`This PDF could not be opened: ${p.error}`);
+    if (!p.ready) throw new BrowserError(`This is a PDF, and it is still on its way: ${mb(p.got)}${p.size ? ` of ${mb(p.size)}` : ''} so far. Call read for tab ${t.id} again in a while. Do not open it again.`);
+    return p;
+  }
+
+  /** A PDF as text: one page of it, or the pages where a word is. */
+  async #viewPdf(t, pdf, { page = null, from = 0, find = null } = {}) {
+    pdf.text ||= await pdfText(pdf.file);
+    const n = page == null ? Number(/#(?:.*&)?page=(\d+)/.exec(t.at || '')?.[1]) || 1 : Number(page);
+    const head = [`tab ${t.id}: ${t.at || t.page.url()}`, `A PDF of ${pdf.pages} pages (${mb(pdf.got)})${pdf.title ? `, "${pdf.title}"` : ''}. It is here in full: turning its pages asks nothing more of the site. read with page or find gives its text, look with page a picture.`, ''];
+    if (!pdf.text.some((x) => x)) return [...head, 'It has no text, only pictures of its pages: use look with page, and with area for small writing.'].join('\n');
+    if (find) {
+      const want = String(find).toLowerCase().replace(/\s+/g, ' '), hits = [];
+      pdf.text.forEach((x, i) => {
+        const flat = x.replace(/-\n(?=\p{Ll})/gu, '').replace(/\s+/g, ' '), low = flat.toLowerCase();
+        for (let k = low.indexOf(want), c = 0; k >= 0 && c < 5; k = low.indexOf(want, k + want.length), c++) hits.push(`page ${i + 1}: …${flat.slice(Math.max(0, k - 150), k + want.length + 200)}…`);
+      });
+      const out = hits.join('\n\n');
+      return [...head, hits.length ? `"${find}" is in ${hits.length} place${hits.length === 1 ? '' : 's'}:\n\n${out.slice(0, PART)}${out.length > PART ? '\n\nThere are more: look for something more precise.' : ''}` : `"${find}" is not in its text. The text of a scanned book is read by a machine and has mistakes, so try other spellings too, or look at the pages.`].join('\n');
+    }
+    if (!(Number.isInteger(n) && n >= 1 && n <= pdf.pages)) throw new BrowserError(`It has pages 1 to ${pdf.pages}.`);
+    const text = pdf.text[n - 1] || '', at = Math.max(0, Number(from) || 0), end = Math.min(text.length, at + PART);
+    return [...head, `Page ${n} of ${pdf.pages}:`, '', text.slice(at, end) || '(no text on this page: use look)', ...(end < text.length ? ['', `The page goes on: call read with page: ${n} and from: ${end}.`] : [])].join('\n');
+  }
+
+  async #view(t, o = {}) {
+    if (t.pdf && !t.refused) return this.#viewPdf(t, await this.#pdf(t), o);
+    return this.#viewPage(t, o);
+  }
+
+  async #viewPage(t, { from = 0, find = null, brief = false } = {}) {
     const text = await t.page.ariaSnapshot({ mode: 'ai', timeout: 15_000 }).catch(() => '');
     const signIn = await t.page.locator('input[type=password]:visible').count().catch(() => 0);
     const head = [`tab ${t.id}: ${t.page.url()}`, `title: ${await t.page.title().catch(() => '')}`];
@@ -194,6 +283,7 @@ export class Browser {
     }
     if (signIn) head.push('', 'This page has a field for a password. If it asks for a sign-in before it shows what you came for, the owner is signed out here (signed out): report that, and leave the page.');
     if (text.length < 6000 && CHECK.test(text)) head.push('', 'This looks like a refusal or a check for robots. If it is, report it and stop using this site. Do not try to get past it.');
+    if (brief) return head.join('\n');
     if (find) {
       const lines = text.split('\n'), want = String(find).toLowerCase(), keep = new Set();
       lines.forEach((l, i) => { if (l.toLowerCase().includes(want)) for (let k = Math.max(0, i - 2); k <= Math.min(lines.length - 1, i + 4); k++) keep.add(k); });
@@ -232,37 +322,106 @@ export class Browser {
     });
   }
 
+  /** Do something that may lead to another page: it opens with the pass for it, and is stopped without one. */
+  async #leading(t, pass, fn) {
+    t.refused = null;
+    t.grant = pass && { url: plain(pass.url), domains: pass.domains, id: null, click: true };
+    if (pass) t.at = pass.url;
+    try {
+      // a new tab would load before anything could stop it
+      await t.page.evaluate(() => { for (const e of document.querySelectorAll('a[target], form[target], base[target]')) e.removeAttribute('target'); window.open = (u) => { if (u) location.href = u; return null; }; }).catch(() => {});
+      await fn();
+      await wait(700);
+      if (t.grant?.id) await t.page.waitForLoadState('load', { timeout: 45_000 }).catch(() => {});
+      await wait(500);
+    } finally { t.grant = null; }
+  }
+
   /** Press something. pass: for a click that leads to another page (it was stopped before). */
   click(id, ref, pass = null) {
     const t = this.tab(id);
     return this.#turn(t, async () => {
-      t.refused = null;
-      t.grant = pass && { url: plain(pass.url), domains: pass.domains, id: null, click: true };
-      // a new tab would load before anything could stop it
-      await t.page.evaluate(() => { for (const e of document.querySelectorAll('a[target], form[target], base[target]')) e.removeAttribute('target'); window.open = (u) => { if (u) location.href = u; return null; }; }).catch(() => {});
-      try { await this.#ref(t, ref).click({ timeout: 8000, noWaitAfter: true }); } catch (e) {
-        t.grant = null;
-        if (e instanceof BrowserError) throw e;
-        throw new BrowserError(`${ref} could not be clicked: ${String(e.message).split('\n')[0]}. Read the page again for its refs.`);
-      }
-      await wait(700);
-      if (t.grant?.id) await t.page.waitForLoadState('load', { timeout: 45_000 }).catch(() => {});
-      await wait(500);
-      t.grant = null;
+      await this.#leading(t, pass, async () => {
+        const el = this.#ref(t, ref);
+        await el.click({ timeout: 8000, noWaitAfter: true }).catch((e) => { throw new BrowserError(`${ref} could not be clicked: ${String(e.message).split('\n')[0]}. Read the page again for its refs.`); });
+      });
       return this.#view(t);
     });
   }
 
-  /** A JPEG of the page as the window shows it, of one part (ref), or of all of it (full: the first 5000 pixels). */
-  look(id, { ref = null, full = false } = {}) {
+  /**
+   * Work with a page by hand, for a viewer whose parts have no ref: steps in order, at places in the window as look shows
+   * it. Returns { text, picture }: what the page led to, if anything, and how it looks afterwards.
+   */
+  act(id, steps, pass = null) {
     const t = this.tab(id);
-    return this.#turn(t, async () => {
-      const o = { type: 'jpeg', quality: 75, scale: 'css', timeout: 15_000 };
-      if (ref) await this.#ref(t, ref).scrollIntoViewIfNeeded({ timeout: 5000 }).catch(() => {});
-      try { return await (ref ? this.#ref(t, ref).screenshot(o) : t.page.screenshot({ ...o, ...(full ? { fullPage: true, clip: await t.page.evaluate(() => ({ x: 0, y: 0, width: innerWidth, height: Math.min(document.documentElement.scrollHeight, 5000) })) } : {}) })); } catch (e) {
-        throw new BrowserError(`No picture: ${String(e.message).split('\n')[0]}`);
+    const at = (xy) => {
+      const [x, y] = Array.isArray(xy) ? xy.map(Number) : [];
+      if (!(x >= 0 && x < WIDTH && y >= 0 && y < HEIGHT)) throw new BrowserError(`A place is [x, y] in the picture that look gives of the window: 0 to ${WIDTH - 1}, 0 to ${HEIGHT - 1}.`);
+      return [x, y];
+    };
+    if (!Array.isArray(steps) || !steps.length || steps.length > 20) throw new BrowserError('Give 1 to 20 steps.');
+    const mid = [WIDTH / 2, HEIGHT / 2];
+    const run = steps.map((s) => {
+      const m = t.page.mouse;
+      if (s.do === 'click' || s.do === 'double_click') { const p = at(s.at); return () => m.click(...p, { clickCount: s.do === 'click' ? 1 : 2 }); }
+      if (s.do === 'hover') { const p = at(s.at); return () => m.move(...p); }
+      if (s.do === 'scroll') {
+        const p = at(s.at || mid), dy = Number(s.down) || 0, dx = Number(s.right) || 0;
+        if (!dx && !dy) throw new BrowserError('A scroll needs down or right, in pixels (negative: up or left).');
+        return async () => { await m.move(...p); if (s.ctrl) await t.page.keyboard.down('Control'); try { await m.wheel(dx, dy); } finally { if (s.ctrl) await t.page.keyboard.up('Control'); } };
       }
+      if (s.do === 'drag') { const a = at(s.at), b = at(s.to); return async () => { await m.move(...a); await m.down(); try { await m.move(...b, { steps: 12 }); } finally { await m.up(); } }; }
+      if (s.do === 'key') { if (!KEYS.has(s.key)) throw new BrowserError(`The keys are ${[...KEYS].join(', ')}.`); return async () => { await this.#noSignIn(t); await t.page.keyboard.press(s.key); }; }
+      if (s.do === 'type') return async () => { await this.#noSignIn(t); await t.page.keyboard.insertText(String(s.text ?? '').slice(0, 500)); };
+      if (s.do === 'wait') return () => wait(Math.min(10, Math.max(0, Number(s.seconds) || 1)) * 1000);
+      throw new BrowserError('A step does one of: click, double_click, hover, scroll, drag, key, type, wait.');
     });
+    return this.#turn(t, async () => {
+      await this.#leading(t, pass, async () => { for (const step of run) { await step(); await wait(250); if (t.refused) break; } });
+      const text = await this.#view(t, { brief: true });
+      return { text, picture: await this.#picture(t) };
+    });
+  }
+
+  /** Throws when what has the keyboard belongs to a form with a password. */
+  async #noSignIn(t) {
+    for (const f of t.page.frames()) {
+      const secret = await f.evaluate(() => { let e = document.activeElement; while (e?.shadowRoot?.activeElement) e = e.shadowRoot.activeElement; return Boolean(e && (e.type === 'password' || e.form?.querySelector('input[type=password]'))); }).catch(() => false);
+      if (secret) throw new BrowserError('That is a form to sign in with. You never sign in: report that the owner is signed out here, or leave the page.');
+    }
+  }
+
+  /**
+   * A JPEG of the page as the window shows it, of one part (ref), of all of it (full: the first 5000 pixels), or of an
+   * area [x, y, width, height] of the window, drawn larger: what the page has of detail there shows, as on a sharper screen.
+   */
+  look(id, o) { const t = this.tab(id); return this.#turn(t, () => this.#picture(t, o)); }
+
+  async #picture(t, { ref = null, full = false, area = null, page = null } = {}) {
+    const pdf = await this.#pdf(t);
+    if (pdf) {
+      const n = page == null ? Number(/#(?:.*&)?page=(\d+)/.exec(t.at || '')?.[1]) || 1 : Number(page);
+      if (!(Number.isInteger(n) && n >= 1 && n <= pdf.pages)) throw new BrowserError(`It has pages 1 to ${pdf.pages}.`);
+      const a = area && area.map(Number);
+      if (a && !(a.length === 4 && a[0] >= 0 && a[1] >= 0 && a[2] >= 20 && a[3] >= 20 && a[0] + a[2] <= 1500 && a[1] + a[3] <= 1500)) throw new BrowserError('An area is [x, y, width, height] in the picture that look gives of that page, at least 20 each way.');
+      return pdfPicture(pdf.file, n, a);
+    }
+    if (area) {
+      const [x, y, w, h] = Array.isArray(area) ? area.map(Number) : [];
+      if (!(x >= 0 && y >= 0 && w >= 20 && h >= 20 && x + w <= WIDTH && y + h <= HEIGHT)) throw new BrowserError(`An area is [x, y, width, height] within the window: ${WIDTH} wide and ${HEIGHT} high, at least 20 each way.`);
+      const scale = Math.min(6, 1500 / Math.max(w, h));
+      // Chrome counts from the top of the page, not of the window
+      const take = async () => { const { cssVisualViewport: v } = await t.cdp.send('Page.getLayoutMetrics'); return t.cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: 85, clip: { x: x + v.pageX, y: y + v.pageY, width: w, height: h, scale } }); };
+      const shot = await Promise.race([take(), wait(20_000)]).catch((e) => { throw new BrowserError(`No picture: ${String(e.message).split('\n')[0]}`); });
+      if (!shot) throw new BrowserError('No picture: the page took too long.');
+      return Buffer.from(shot.data, 'base64');
+    }
+    const o = { type: 'jpeg', quality: 75, scale: 'css', timeout: 15_000 };
+    if (ref) await this.#ref(t, ref).scrollIntoViewIfNeeded({ timeout: 5000 }).catch(() => {});
+    try { return await (ref ? this.#ref(t, ref).screenshot(o) : t.page.screenshot({ ...o, ...(full ? { fullPage: true, clip: await t.page.evaluate(() => ({ x: 0, y: 0, width: innerWidth, height: Math.min(document.documentElement.scrollHeight, 5000) })) } : {}) })); } catch (e) {
+      throw new BrowserError(`No picture: ${String(e.message).split('\n')[0]}`);
+    }
   }
 
   async closeTab(id) {

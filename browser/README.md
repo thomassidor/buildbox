@@ -54,7 +54,7 @@ function pass(url, domains) {
 }
 ```
 
-The agent gives the pass to the tool `open`, or to `click` for a form it filled in. Give your agents only `open`, `read`, `fill`, `click`, `look` and `close` of the server `buildbox-browser`: `sign_in_page` and `forget_sign_ins` are for you to ask for.
+The agent gives the pass to the tool `open`, or to `click` for a form it filled in. Give your agents only `open`, `read`, `fill`, `click`, `act`, `look` and `close` of the server `buildbox-browser`: `sign_in_page` and `forget_sign_ins` are for you to ask for.
 
 ## Testing a change
 

@@ -51,6 +51,20 @@ test('connect gives Claude Code the token, and returns only its hash', () => {
 
 // ---------- the browser ----------
 
+/** A PDF of three pages with a line of text each. */
+const PDF = (() => {
+  const objs = ['<</Type/Catalog/Pages 2 0 R>>', '<</Type/Pages/Count 3/Kids[3 0 R 4 0 R 5 0 R]>>'], lines = ['Title page', 'Oswin Quarrel, miller', 'Index of names'], at = [];
+  for (let i = 0; i < 3; i++) objs.push(`<</Type/Page/Parent 2 0 R/MediaBox[0 0 400 500]/Contents ${6 + i} 0 R/Resources<</Font<</F 9 0 R>>>>>>`);
+  for (const l of lines) { const c = `BT /F 20 Tf 60 250 Td (${l}) Tj ET`; objs.push(`<</Length ${c.length}>>stream\n${c}\nendstream`); }
+  objs.push('<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>');
+  let s = '%PDF-1.4\n';
+  objs.forEach((o, i) => { at.push(s.length); s += `${i + 1} 0 obj${o}endobj\n`; });
+  return Buffer.from(`${s}xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${at.map((a) => `${String(a).padStart(10, '0')} 00000 n \n`).join('')}trailer<</Size ${objs.length + 1}/Root 1 0 R>>\nstartxref\n${s.length}\n%%EOF`, 'latin1');
+})();
+
+/** The width and height of a JPEG. */
+const size = (im) => { const b = Buffer.from(im.data, 'base64'); for (let i = 2; ;) { const m = b[i + 1], n = b.readUInt16BE(i + 2); if (m >= 0xc0 && m <= 0xc2) return [b.readUInt16BE(i + 7), b.readUInt16BE(i + 5)]; i += 2 + n; } };
+
 let site, base, got = [];
 before(async () => {
   site = http.createServer((req, res) => {
@@ -65,6 +79,14 @@ before(async () => {
       if (req.url === '/form') return html('<form method=post action=/result><input name=q aria-label="Family name"><button>Search</button></form>');
       if (req.url === '/result') return html(`<h1>Result for ${body.replace(/[^\w=]/g, '')}</h1>`);
       if (req.url === '/script') return html('<h1>Here</h1><script>setTimeout(() => { location.href = "/hidden"; }, 50)</script>');
+      if (req.url === '/viewer') return html(`<body style="margin:0;height:3000px"><canvas id=c width=1280 height=800 style="display:block"></canvas><a href="/page/7" style="position:absolute;left:600px;top:850px">x</a><script>
+        const g = c.getContext('2d'); let z = 1, X = 0, Y = 0, d; const paint = () => { g.fillStyle = '#eee'; g.fillRect(0, 0, 1280, 800); g.fillStyle = '#c00'; g.fillRect(X, Y, 100 * z, 100 * z); document.title = 'z' + z + ' x' + Math.round(X) + ' y' + Math.round(Y); };
+        c.onwheel = (e) => { e.preventDefault(); z *= e.deltaY < 0 ? 2 : .5; paint(); }; c.onmousedown = (e) => { d = [e.clientX - X, e.clientY - Y]; }; onmousemove = (e) => { if (d) { X = e.clientX - d[0]; Y = e.clientY - d[1]; paint(); } }; onmouseup = () => { d = null; };
+        onkeydown = (e) => { if (e.key === 'ArrowRight') { X += 10; paint(); } }; paint();</script>`);
+      if (req.url.startsWith('/book.pdf')) { res.setHeader('Content-Type', 'application/pdf'); return res.end(PDF); }
+      if (req.url === '/get?id=5') { res.setHeader('Content-Type', 'application/octet-stream'); res.setHeader('Content-Disposition', 'attachment; filename="book.pdf"'); return res.end(PDF); }
+      if (req.url === '/broken.pdf') { res.setHeader('Content-Type', 'application/pdf'); return res.end('nothing of the kind'); }
+      if (req.url === '/slow.pdf') { res.setHeader('Content-Type', 'application/pdf'); res.write(PDF.subarray(0, 300)); setTimeout(() => res.end(PDF.subarray(300)), 2500); return undefined; }
       if (req.url === '/long') return html(`<p>${'A line of the register. '.repeat(1500)}The last entry: Oswin Quarrel. ${'More lines. '.repeat(200)}</p>`);
       return html(`<h1>Book ${req.url}</h1><a href="/page/5">Next page</a> <a href="/tab" target=_blank>In a new tab</a><img alt=scan width=200 height=100 src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">`);
     });
@@ -161,12 +183,83 @@ test('the browser opens only what it has a pass for', { timeout: 120_000 }, asyn
   assert.equal(got.filter((u) => u.includes('/book')).length, 1);
 
   // no tab free: the pass is not used up
-  for (let i = 2; i <= 6; i++) assert.match((await call('open', { pass: pass('/book') })).text, new RegExp(`^tab ${i}:`));
+  for (let i = 2; i <= 9; i++) assert.match((await call('open', { pass: pass('/book') })).text, new RegExp(`^tab ${i}:`));
   const kept = pass('/book');
-  assert.match((await call('open', { pass: kept })).text, /6 tabs open already/);
+  assert.match((await call('open', { pass: kept })).text, /9 tabs open already/);
   await call('close', { tab: 1 });
   assert.match((await call('read', { tab: 1 })).text, /no such tab/);
-  assert.match((await call('open', { pass: kept })).text, /^tab 7:/);
+  assert.match((await call('open', { pass: kept })).text, /^tab 10:/);
+});
+
+test('a PDF is fetched once, and then has its text, a search and pictures of its pages', { timeout: 120_000 }, async (t) => {
+  const x = await service(t);
+  if (!x) return;
+  const { call, pass, s } = x;
+  got = [];
+  const p = await call('open', { pass: pass('/book.pdf#page=2') });
+  if (p.isError && /poppler-utils/.test(p.text)) return t.skip(p.text);
+  assert.match(p.text, /A PDF of 3 pages[^]*Page 2 of 3:\s+Oswin Quarrel, miller/, p.text);
+  assert.match((await call('read', { tab: 1, page: 3 })).text, /Index of names/);
+  assert.match((await call('read', { tab: 1, find: 'quarrel' })).text, /in 1 place:\s+page 2: …Oswin Quarrel, miller…/);
+  assert.match((await call('read', { tab: 1, find: 'Nobody' })).text, /is not in its text/);
+  assert.ok((await call('read', { tab: 1, page: 4 })).isError);
+  const whole = await call('look', { tab: 1, page: 2 }), part = await call('look', { tab: 1, page: 2, area: [100, 650, 750, 150] });
+  assert.deepEqual([size(whole.image), size(part.image)], [[1200, 1500], [1500, 300]]);
+  assert.match((await call('open', { pass: pass('/book.pdf#page=1'), tab: 1 })).text, /Title page/);
+  assert.equal(got.filter((u) => u.includes('.pdf')).length, 1, 'one request to the site');
+
+  // one that is sent as a download, one that takes its time, and one that is no PDF
+  assert.match((await call('open', { pass: pass('/get?id=5'), tab: 1 })).text, /A PDF of 3 pages/);
+  assert.match((await call('open', { pass: pass('/slow.pdf'), tab: 1 })).text, /A PDF of 3 pages/);
+  const bad = await call('open', { pass: pass('/broken.pdf'), tab: 1 });
+  assert.ok(bad.isError && /could not be opened/.test(bad.text), bad.text);
+  assert.match((await call('open', { pass: pass('/book'), tab: 1 })).text, /Book \/book/, 'the tab is a page again');
+  await call('open', { pass: pass('/book.pdf'), tab: 1 });
+  const files = `${s.browser.dir}-files`;
+  assert.equal(fs.readdirSync(files).length, 1);
+  await call('close', { tab: 1 });
+  await new Promise((r) => setTimeout(r, 300));
+  assert.deepEqual(fs.readdirSync(files), [], 'the file goes with its tab');
+});
+
+test('a viewer is worked by hand: zoomed, dragged and turned, under the same rules', { timeout: 120_000 }, async (t) => {
+  const x = await service(t);
+  if (!x) return;
+  const { call, pass } = x;
+  await call('open', { pass: pass('/viewer') });
+  const r = await call('act', { tab: 1, steps: [{ do: 'scroll', at: [50, 50], down: -100 }, { do: 'drag', at: [50, 50], to: [350, 150] }, { do: 'key', key: 'ArrowRight' }] });
+  assert.match(r.text, /title: z2 x310 y100/, r.text);
+  assert.deepEqual(size(r.image), [1280, 1000]);
+  assert.deepEqual(size((await call('look', { tab: 1, area: [300, 100, 250, 100] })).image), [1500, 600], 'an area is drawn larger');
+
+  // also on a page that is scrolled: the red square is at the top, so nothing of it shows further down
+  const bytes = async (area) => Buffer.from((await call('look', { tab: 1, area })).image.data, 'base64');
+  const top = await bytes([300, 100, 250, 100]);
+  await call('act', { tab: 1, steps: [{ do: 'scroll', at: [600, 900], down: 100 }, { do: 'wait', seconds: 1 }] });
+  assert.ok(top.equals(await bytes([300, 0, 250, 100])), 'the same part, 100 pixels higher in the window');
+  await call('act', { tab: 1, steps: [{ do: 'scroll', at: [600, 900], down: -100 }, { do: 'wait', seconds: 1 }] });
+
+  // a link is stopped as with click, and followed with a pass
+  got = [];
+  assert.match((await call('act', { tab: 1, steps: [{ do: 'click', at: [604, 860] }] })).text, /STOPPED: .*\/page\/7/);
+  assert.deepEqual(got.filter((u) => u.includes('/page/7')), []);
+  assert.match((await call('act', { tab: 1, steps: [{ do: 'click', at: [604, 860] }], pass: pass('/page/7') })).text, /\/page\/7/);
+
+  // what cannot be done says so, before anything is done or a pass is used up
+  for (const [steps, why] of [[[{ do: 'click', at: [2000, 5] }], /0 to 1279/], [[{ do: 'fly' }], /A step does one of/], [[], /1 to 20 steps/], [[{ do: 'key', key: 'F12' }], /The keys are/], [[{ do: 'scroll' }], /down or right/]]) {
+    const no = await call('act', { tab: 1, steps });
+    assert.ok(no.isError && why.test(no.text), no.text);
+  }
+  assert.ok((await call('look', { tab: 1, area: [1200, 0, 200, 100] })).isError);
+
+  // never a sign-in
+  got = [];
+  await call('open', { pass: pass('/login'), tab: 1 });
+  for (const step of [{ do: 'type', text: 'anna' }, { do: 'key', key: 'Enter' }]) {
+    const no = await call('act', { tab: 1, steps: [{ do: 'key', key: 'Tab' }, step] });
+    assert.ok(no.isError && /You never sign in/.test(no.text), no.text);
+  }
+  assert.ok(!got.some((u) => u.startsWith('POST')));
 });
 
 test('the owner signs in on a page that opens once with a code, and nothing typed is logged', { timeout: 120_000 }, async (t) => {
