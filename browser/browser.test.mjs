@@ -153,8 +153,20 @@ test('the browser opens only what it has a pass for', { timeout: 120_000 }, asyn
   assert.equal(Buffer.from(pic.image.data, 'base64').readUInt16BE(0), 0xffd8);
   const whole = await call('look', { tab: 1, full: true });
   assert.ok(!whole.isError && Buffer.from(whole.image.data, 'base64').length > Buffer.from(pic.image.data, 'base64').length, whole.text);
+
+  // the same page at another place is loaded again, as a PDF at another page has to be
+  await call('open', { pass: pass('/book#page=1'), tab: 1 });
+  got = [];
+  assert.match((await call('open', { pass: pass('/book#page=9'), tab: 1 })).text, /\/book#page=9/);
+  assert.equal(got.filter((u) => u.includes('/book')).length, 1);
+
+  // no tab free: the pass is not used up
+  for (let i = 2; i <= 6; i++) assert.match((await call('open', { pass: pass('/book') })).text, new RegExp(`^tab ${i}:`));
+  const kept = pass('/book');
+  assert.match((await call('open', { pass: kept })).text, /6 tabs open already/);
   await call('close', { tab: 1 });
   assert.match((await call('read', { tab: 1 })).text, /no such tab/);
+  assert.match((await call('open', { pass: kept })).text, /^tab 7:/);
 });
 
 test('the owner signs in on a page that opens once with a code, and nothing typed is logged', { timeout: 120_000 }, async (t) => {
