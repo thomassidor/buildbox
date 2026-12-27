@@ -7,16 +7,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { startEgress } from './egress.mjs';
-import { pdfInfo, pdfText, pdfPicture } from './pdf.mjs';
+import { pdfInfo, pdfText, pdfPicture, isCut } from './pdf.mjs';
 
 const IDLE_MS = 5 * 60_000;        // Chrome closes after this long without a tab
 const TAB_IDLE_MS = 20 * 60_000;   // a tab whose agent is gone
-const MAX_TABS = 9;                // several agents at once, a few each
+const MAX_TABS = 9;                // several agents at once, a few each; a PDF is a file, and hardly counts
+const MAX_ALL = 24;
 const WIDTH = 1280, HEIGHT = 1000; // the window, which the pictures and act's places are measured in
 const PART = 18_000;               // characters of a page in one answer
 const CHECK = /too many requests|unusual traffic|are you a robot|verify(ing)? (that )?you are (a )?human|not a bot|captcha|access denied|request (was )?blocked/i;
 const PDF_MAX = 400 * 1024 * 1024;
-const PATIENCE = 40_000;           // how long an answer waits for a PDF that is on its way
+const PATIENCE = 40_000;           // how long an answer waits for a PDF that is on its way; after a minute nobody listens
+const STALL = 20_000;              // a PDF of which nothing more has come for this long was cut off
 const mb = (n) => `${(n / 1048576).toFixed(n < 10485760 ? 1 : 0)} MB`;
 const KEYS = new Set(['Enter', 'Tab', 'Escape', 'Backspace', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', 'Space', '+', '-', 'Control+a']);
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -148,7 +150,8 @@ export class Browser {
     if (tabId != null) this.tab(tabId);
     else {
       for (const [id, x] of this.tabs) if (Date.now() - x.last > TAB_IDLE_MS) await this.closeTab(id);
-      if (this.tabs.size >= MAX_TABS) throw new BrowserError(`There are ${MAX_TABS} tabs open already. Close one of yours, or open this page in it (tab). The pass is still good.`);
+      const pages = [...this.tabs.values()].filter((x) => !x.pdf).length;
+      if (pages >= MAX_TABS || this.tabs.size >= MAX_ALL) throw new BrowserError(`${pages >= MAX_TABS ? `${MAX_TABS} pages are` : `${MAX_ALL} tabs are`} open already, those of others who use this browser included. Close one of yours, or open this page in it (tab). If you have none, wait a little and try again. The pass is still good for its three minutes.`);
     }
   }
 
@@ -169,11 +172,26 @@ export class Browser {
       if (t.pdf?.ready && plain(t.page.url()) === plain(pass.url)) { t.at = pass.url; return this.#view(t); }
       // the same address but for what follows #, such as #page=12: Chrome would stay where it is
       if (plain(t.page.url()) === plain(pass.url)) await t.page.goto('about:blank').catch(() => {});
-      t.grant = { url: plain(pass.url), domains: pass.domains, id: null };
       t.at = pass.url;
-      const err = await t.page.goto(pass.url, { waitUntil: 'load', timeout: 45_000 }).then(() => null, (e) => e);
-      await wait(t.pdf ? 0 : 700);
-      t.grant = null;
+      const since = Date.now();
+      const go = async () => {
+        t.grant = { url: plain(pass.url), domains: pass.domains, id: null };
+        // some pages load advertisements for a minute: what can be read by then is enough
+        const e = await t.page.goto(pass.url, { waitUntil: 'domcontentloaded', timeout: 35_000 }).then(() => null, (x) => x);
+        if (!e && !t.pdf) await t.page.waitForLoadState('load', { timeout: 8000 }).catch(() => {});
+        await wait(t.pdf ? 0 : 700);
+        t.grant = null;
+        return e;
+      };
+      let err = await go();
+      // a PDF that was cut off is fetched once more, when there is time for it
+      if (t.pdf) await Promise.race([t.pdf.done, wait(Math.max(0, PATIENCE - (Date.now() - since)))]);
+      if (t.pdf?.cut && Date.now() - since < PATIENCE / 2) {
+        this.log(`a PDF arrived incomplete (${t.pdf.error}): once more`);
+        await t.page.goto('about:blank').catch(() => {});
+        await wait(1500);
+        err = await go();
+      }
       if (err && !t.refused && !t.pdf && !/timeout/i.test(err.message)) throw new BrowserError(`The page did not open: ${String(err.message).split('\n')[0].replace(/^page\.goto: /, '')}`);
       return this.#view(t);
     });
@@ -206,7 +224,7 @@ export class Browser {
     const named = /\.pdf\b/i.test(header('content-disposition')) || /\.pdf$/i.test(plain(e.request.url).split('?')[0]);
     const isPdf = /^application\/(x-)?pdf\b/i.test(header('content-type')) || (named && /^(application|binary)\/(octet-stream|force-download|download)/i.test(header('content-type')));
     if (e.frameId !== main || e.responseStatusCode !== 200 || !isPdf) return void t.cdp.send('Fetch.continueRequest', { requestId }).catch(() => {});
-    const pdf = t.pdf = { file: path.join(this.#files, `${t.id}-${Date.now()}.pdf`), since: Date.now(), got: 0, size: Number(header('content-length')) || 0, ready: false, error: null };
+    const pdf = t.pdf = { file: path.join(this.#files, `${t.id}-${Date.now()}.pdf`), since: Date.now(), got: 0, size: header('content-encoding') ? 0 : Number(header('content-length')) || 0, ready: false, error: null };
     pdf.done = this.#keep(t, pdf, requestId).then(() => { pdf.ready = true; }, (err) => { pdf.error = String(err.message).split('\n')[0]; fs.rmSync(pdf.file, { force: true }); }).then(() => {
       const html = '<!doctype html><title>PDF</title><p>A PDF, kept by the browser: read and look show its pages.</p>';
       return t.cdp.send('Fetch.fulfillRequest', { requestId, responseCode: 200, responseHeaders: [{ name: 'Content-Type', value: 'text/html; charset=utf-8' }], body: Buffer.from(html).toString('base64') }).catch(() => {});
@@ -215,13 +233,17 @@ export class Browser {
 
   async #keep(t, pdf, requestId) {
     if (pdf.size > PDF_MAX) throw new Error(`it is ${mb(pdf.size)}, over the limit of ${mb(PDF_MAX)}`);
+    const cut = (why) => { pdf.cut = true; throw new Error(why); };
     fs.mkdirSync(this.#files, { recursive: true, mode: 0o700 });
     const { stream } = await t.cdp.send('Fetch.takeResponseBodyAsStream', { requestId });
     const out = await fs.promises.open(pdf.file, 'w', 0o600);
     try {
       for (;;) {
         if (t.pdf !== pdf) throw new Error('the tab went on to something else');
-        const { data, base64Encoded, eof } = await t.cdp.send('IO.read', { handle: stream, size: 1 << 20 });
+        let timer;
+        const part = await Promise.race([t.cdp.send('IO.read', { handle: stream, size: 1 << 20 }), new Promise((r) => { timer = setTimeout(r, STALL); })]).finally(() => clearTimeout(timer));
+        if (!part) cut(`nothing more of it came after ${mb(pdf.got)}${pdf.size ? ` of ${mb(pdf.size)}` : ''}`);
+        const { data, base64Encoded, eof } = part;
         const b = Buffer.from(data, base64Encoded ? 'base64' : 'latin1');
         await out.write(b);
         pdf.got += b.length;
@@ -229,7 +251,10 @@ export class Browser {
         if (eof) break;
       }
     } finally { await out.close(); t.cdp.send('IO.close', { handle: stream }).catch(() => {}); }
-    Object.assign(pdf, await pdfInfo(pdf.file));
+    if (pdf.size && pdf.got < pdf.size) cut(`only ${mb(pdf.got)} of ${mb(pdf.size)} arrived`);
+    // one without its end was cut off too, if it is a PDF at all
+    const info = await pdfInfo(pdf.file).catch((e) => { if (isCut(pdf.file)) cut(`only its first ${mb(pdf.got)} arrived`); throw e; });
+    Object.assign(pdf, info);
     if (!pdf.pages) throw new Error('it has no pages');
   }
 
@@ -243,7 +268,7 @@ export class Browser {
     const left = p.asked ? PATIENCE : Math.max(0, PATIENCE - (Date.now() - p.since));
     p.asked = true;
     await Promise.race([p.done, wait(left)]);
-    if (p.error) throw new BrowserError(`This PDF could not be opened: ${p.error}`);
+    if (p.error) throw new BrowserError(`This PDF could not be opened: ${p.error}.${p.cut ? ' That can be chance: get a new pass and open it again, once.' : ''}`);
     if (!p.ready) throw new BrowserError(`This is a PDF, and it is still on its way: ${mb(p.got)}${p.size ? ` of ${mb(p.size)}` : ''} so far. Call read for tab ${t.id} again in a while. Do not open it again.`);
     return p;
   }
@@ -332,7 +357,7 @@ export class Browser {
       await t.page.evaluate(() => { for (const e of document.querySelectorAll('a[target], form[target], base[target]')) e.removeAttribute('target'); window.open = (u) => { if (u) location.href = u; return null; }; }).catch(() => {});
       await fn();
       await wait(700);
-      if (t.grant?.id) await t.page.waitForLoadState('load', { timeout: 45_000 }).catch(() => {});
+      if (t.grant?.id) await t.page.waitForLoadState('load', { timeout: 25_000 }).catch(() => {});
       await wait(500);
     } finally { t.grant = null; }
   }
