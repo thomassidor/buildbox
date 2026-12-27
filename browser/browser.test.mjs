@@ -20,8 +20,8 @@ after(() => { for (const d of made) fs.rmSync(d, { recursive: true, force: true,
 
 // a project's half, as README.md shows it
 const newProject = () => { const { privateKey, publicKey } = crypto.generateKeyPairSync('ed25519'); return { key: privateKey, publicKey: publicKey.export({ format: 'jwk' }).x }; };
-function signPass(key, { url, domains = [] }, { ms = 180_000 } = {}) {
-  const body = Buffer.from(JSON.stringify({ u: url, d: domains, e: Date.now() + ms, n: crypto.randomUUID() })).toString('base64url');
+function signPass(key, { url, domains = [], keep = null }, { ms = 180_000 } = {}) {
+  const body = Buffer.from(JSON.stringify({ u: url, ...(keep ? { k: 'keep', p: keep } : { d: domains }), e: Date.now() + ms, n: crypto.randomUUID() })).toString('base64url');
   return `${body}.${crypto.sign(null, Buffer.from(body), key).toString('base64url')}`;
 }
 
@@ -39,6 +39,12 @@ test('a pass is good for one page, once, for a short time, and only from a proje
   const other = Buffer.from(Buffer.from(body, 'base64url').toString().replace('archive.example', 'another.example')).toString('base64url');
   assert.throws(() => check(`${other}.${sig}`), /not a pass/);
   for (const x of ['', null, 'x', 'a.b.c', `${body}.`]) assert.throws(() => check(x), /not a pass/);
+  // the leave to keep a picture opens no page, and the other way round; the wrong try does not use it up
+  const keep = signPass(a.key, { url: 'https://project.example/k/1', keep: url }), open = signPass(a.key, { url });
+  assert.throws(() => check(keep), /for keeping a picture/);
+  assert.deepEqual(check(keep, 'keep'), { url: 'https://project.example/k/1', page: url });
+  assert.throws(() => check(open, 'keep'), /for opening a page/);
+  assert.equal(check(open).url, url);
 });
 
 test('connect gives Claude Code the token, and returns only its hash', () => {
@@ -66,9 +72,17 @@ const PDF = (() => {
 /** The width and height of a JPEG. */
 const size = (im) => { const b = Buffer.from(im.data, 'base64'); for (let i = 2; ;) { const m = b[i + 1], n = b.readUInt16BE(i + 2); if (m >= 0xc0 && m <= 0xc2) return [b.readUInt16BE(i + 7), b.readUInt16BE(i + 5)]; i += 2 + n; } };
 
-let site, base, got = [];
+let site, base, got = [], sent = [];
 before(async () => {
   site = http.createServer((req, res) => {
+    if (req.url.startsWith('/keep/')) {   // the project's side of keeping a picture
+      const parts = [];
+      return void req.on('data', (c) => parts.push(c)).on('end', () => {
+        sent.push({ to: `${req.method} ${req.url}`, type: req.headers['content-type'], data: Buffer.concat(parts).toString('base64') });
+        if (req.url === '/keep/moved') { res.writeHead(302, { Location: '/keep/1' }); return res.end(); }
+        res.writeHead(req.url === '/keep/no' ? 410 : 200).end(req.url === '/keep/no' ? 'The task has ended.' : 'Kept as scan.jpg.');
+      });
+    }
     let body = '';
     req.on('data', (c) => { body += c; }).on('end', () => {
       got.push(`${req.method} ${req.headers.host.split(':')[0]}${req.url}${body ? ` ${body}` : ''}`);
@@ -89,7 +103,7 @@ before(async () => {
         <iframe style="position:absolute;left:100px;top:300px;width:400px;height:200px;border:5px solid" srcdoc="<body style='margin:0'><button style='position:absolute;left:50px;top:50px;width:100px;height:40px' onclick='parent.document.title=&quot;SAVED&quot;'>Save to tree</button>"></iframe>
         <form onsubmit="document.title='SAVED';return false" style="position:absolute;left:600px;top:100px"><input aria-label=Note><input type=submit value=Slet></form>`);
       if (req.url === '/late') return html(`<div id=l>Loading</div><script>setTimeout(() => fetch('/item').then((r) => r.text()).then(() => { l.innerHTML = Array.from({ length: 50 }, (_, i) => '<p style="height:200px">Hit ' + i + '</p>').join(''); }), 300)</script>`);
-      if (req.url === '/item') return void setTimeout(() => res.end('x'), 1500);
+      if (req.url === '/item') return void setTimeout(() => res.end('x'), 3500);
       if (req.url.startsWith('/book.pdf')) { res.setHeader('Content-Type', 'application/pdf'); return res.end(PDF); }
       if (req.url === '/get?id=5') { res.setHeader('Content-Type', 'application/octet-stream'); res.setHeader('Content-Disposition', 'attachment; filename="book.pdf"'); return res.end(PDF); }
       if (req.url === '/broken.pdf') { res.setHeader('Content-Type', 'application/pdf'); return res.end('nothing of the kind'); }
@@ -132,7 +146,7 @@ async function service(t) {
   const post = (auth, body) => fetch(`http://127.0.0.1:${s.port}/mcp`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(auth ? { Authorization: `Bearer ${auth}` } : {}) }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, ...body }) });
   const call = async (name, args = {}) => { const { result } = await (await post(token, { method: 'tools/call', params: { name, arguments: args } })).json(); return { text: result.content[0].text, image: result.content[1], isError: result.isError }; };
   const pass = (path) => signPass(key, { url: base + path, domains: ['127.0.0.1'] });
-  return { s, call, pass, post, log, screenPort, ref: (text, name) => new RegExp(`${name}"[^\\n]*\\[ref=(\\w+)\\]`).exec(text)?.[1] };
+  return { s, call, pass, key, post, log, screenPort, ref: (text, name) => new RegExp(`${name}"[^\\n]*\\[ref=(\\w+)\\]`).exec(text)?.[1] };
 }
 
 test('the browser opens only what it has a pass for', { timeout: 120_000 }, async (t) => {
@@ -234,6 +248,8 @@ test('a PDF is fetched once, and then has its text, a search and pictures of its
   assert.match((await call('click', { tab: 1, ref: ref(reg.text, 'Hide') })).text, /earlier lines are gone or changed/);
   assert.match((await call('read', { tab: 1 })).text, /Entry 7 /);
   assert.match((await call('read', { tab: 1, find: 'entry' })).text, /only a part of the places/);
+  // what stands apart on the page is shown apart: a link of one entry is not taken for the next one's
+  assert.match((await call('read', { tab: 1, find: 'Entry 40 ' })).text, /\n\n {2}\(…\)\n[^]*Entry 40 /);
 
   // one that is sent as a download, one that takes its time, and one that is no PDF
   assert.match((await call('open', { pass: pass('/get?id=5'), tab: 1 })).text, /A PDF of 3 pages/);
@@ -287,6 +303,36 @@ test('a viewer is worked by hand: zoomed, dragged and turned, under the same rul
     assert.ok(no.isError && /You never sign in/.test(no.text), no.text);
   }
   assert.ok(!got.some((u) => u.startsWith('POST')));
+});
+
+test('a project may keep a picture of a page that is open, sharp, and only of that page', { timeout: 120_000 }, async (t) => {
+  const x = await service(t);
+  if (!x) return;
+  const { call, pass, key } = x;
+  const keep = (page, to = '/keep/1') => signPass(key, { url: base + to, keep: base + page });
+  sent = [];
+  await call('open', { pass: pass('/viewer') });
+  const r = await call('look', { tab: 1, area: [0, 0, 250, 100], keep: keep('/viewer') });
+  assert.match(r.text, /Kept as scan\.jpg\./);
+  assert.deepEqual([sent[0].to, sent[0].type, size(sent[0])], ['POST /keep/1', 'image/jpeg', [1500, 600]]);
+  assert.equal(sent[0].data, r.image.data, 'what was seen is what is kept');
+  await call('look', { tab: 1, keep: keep('/viewer') });
+  assert.deepEqual(size(sent[1]), [1500, 1172], 'the window, drawn larger');
+  // another page's, a pass that opens pages, none at all, and one used before: nothing is sent
+  assert.match((await call('look', { tab: 1, keep: keep('/book') })).text, /does not show the page/);
+  assert.match((await call('look', { tab: 1, keep: pass('/viewer') })).text, /for opening a page/);
+  assert.match((await call('open', { tab: 1, pass: keep('/viewer') })).text, /for keeping a picture/);
+  await call('look', { tab: 1 });
+  assert.equal(sent.length, 2);
+  // the project says no, or sends it elsewhere: that is said, and the picture is still shown
+  const no = await call('look', { tab: 1, keep: keep('/viewer', '/keep/no') });
+  assert.match(no.text, /NOT KEPT: The task has ended/);
+  assert.ok(no.image);
+  assert.match((await call('look', { tab: 1, keep: keep('/viewer', '/keep/moved') })).text, /NOT KEPT: the project could not be reached/);
+  assert.equal(sent.at(-1).to, 'POST /keep/moved', 'it is not sent on');
+  // a page of a PDF
+  await call('open', { tab: 1, pass: pass('/book.pdf') });
+  assert.match((await call('look', { tab: 1, page: 2, keep: keep('/book.pdf') })).text, /Kept as/);
 });
 
 test('the owner signs in on a page that opens once with a code, and nothing typed is logged', { timeout: 120_000 }, async (t) => {
