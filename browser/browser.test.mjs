@@ -87,6 +87,11 @@ before(async () => {
       if (req.url === '/get?id=5') { res.setHeader('Content-Type', 'application/octet-stream'); res.setHeader('Content-Disposition', 'attachment; filename="book.pdf"'); return res.end(PDF); }
       if (req.url === '/broken.pdf') { res.setHeader('Content-Type', 'application/pdf'); return res.end('nothing of the kind'); }
       if (req.url === '/slow.pdf') { res.setHeader('Content-Type', 'application/pdf'); res.write(PDF.subarray(0, 300)); setTimeout(() => res.end(PDF.subarray(300)), 2500); return undefined; }
+      if (/^\/(cut|once)\.pdf$/.test(req.url)) {
+        res.setHeader('Content-Type', 'application/pdf');
+        if (req.url === '/once.pdf' && got.filter((u) => u.endsWith('/once.pdf')).length > 1) return res.end(PDF);
+        return res.end(PDF.subarray(0, 700));   // it ends too early, and says nothing of it
+      }
       if (req.url === '/long') return html(`<p>${'A line of the register. '.repeat(1500)}The last entry: Oswin Quarrel. ${'More lines. '.repeat(200)}</p>`);
       return html(`<h1>Book ${req.url}</h1><a href="/page/5">Next page</a> <a href="/tab" target=_blank>In a new tab</a><img alt=scan width=200 height=100 src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">`);
     });
@@ -185,7 +190,7 @@ test('the browser opens only what it has a pass for', { timeout: 120_000 }, asyn
   // no tab free: the pass is not used up
   for (let i = 2; i <= 9; i++) assert.match((await call('open', { pass: pass('/book') })).text, new RegExp(`^tab ${i}:`));
   const kept = pass('/book');
-  assert.match((await call('open', { pass: kept })).text, /9 tabs open already/);
+  assert.match((await call('open', { pass: kept })).text, /9 pages are open already[^]*pass is still good/);
   await call('close', { tab: 1 });
   assert.match((await call('read', { tab: 1 })).text, /no such tab/);
   assert.match((await call('open', { pass: kept })).text, /^tab 10:/);
@@ -207,6 +212,12 @@ test('a PDF is fetched once, and then has its text, a search and pictures of its
   assert.deepEqual([size(whole.image), size(part.image)], [[1200, 1500], [1500, 300]]);
   assert.match((await call('open', { pass: pass('/book.pdf#page=1'), tab: 1 })).text, /Title page/);
   assert.equal(got.filter((u) => u.includes('.pdf')).length, 1, 'one request to the site');
+
+  // one that arrives incomplete is fetched once more by itself, and not again and again
+  assert.match((await call('open', { pass: pass('/once.pdf'), tab: 1 })).text, /A PDF of 3 pages/);
+  const cut = await call('open', { pass: pass('/cut.pdf'), tab: 1 });
+  assert.ok(cut.isError && /only its first .* arrived\. That can be chance/.test(cut.text), cut.text);
+  assert.deepEqual(['/once.pdf', '/cut.pdf'].map((x) => got.filter((u) => u.endsWith(x)).length), [2, 2]);
 
   // one that is sent as a download, one that takes its time, and one that is no PDF
   assert.match((await call('open', { pass: pass('/get?id=5'), tab: 1 })).text, /A PDF of 3 pages/);

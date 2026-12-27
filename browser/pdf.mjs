@@ -1,6 +1,7 @@
 // PDFs: the file is kept once while its tab is open, and read with poppler (pdfinfo, pdftotext, pdftoppm) instead of
 // Chrome's viewer. So a book of 400 pages is one request to the archive, and has its text, a search and sharp pictures.
 
+import fs from 'node:fs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
@@ -17,6 +18,15 @@ const poppler = async (cmd, args, o = {}) => {
 export async function pdfInfo(file) {
   const out = await poppler('pdfinfo', [file]);
   return { pages: Number(/^Pages:\s+(\d+)/m.exec(out)?.[1]) || 0, title: /^Title:[ \t]+(.+)/m.exec(out)?.[1]?.trim() || '' };
+}
+
+/** Does the file begin as a PDF, and stop before the mark that ends one? */
+export function isCut(file) {
+  const fd = fs.openSync(file, 'r');
+  try {
+    const size = fs.fstatSync(fd).size, some = (at) => { const b = Buffer.alloc(Math.min(2048, size)); fs.readSync(fd, b, 0, b.length, Math.max(0, at)); return b.toString('latin1'); };
+    return some(0).includes('%PDF-') && !some(size - 2048).includes('%%EOF');
+  } finally { fs.closeSync(fd); }
 }
 
 /** The text of each page, in reading order: ['', 'text of page 2', …]. A scan without a text layer has none. */
