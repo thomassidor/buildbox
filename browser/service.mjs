@@ -29,6 +29,15 @@ const TAB = { type: 'integer', description: 'The number of the tab, from open.' 
 const PASS = { type: 'string', description: 'The pass that the project\'s tool gave you, unchanged.' };
 const tool = (name, description, properties, required, run, annotations) => ({ name, description, inputSchema: { type: 'object', properties, required }, run, ...(annotations ? { annotations } : {}) });
 
+/** Send a picture to the project that signed the address for it. Returns what to say of it: the project's own words, or why it was not kept. */
+async function send(url, picture) {
+  try {
+    const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: picture, redirect: 'error', signal: AbortSignal.timeout(20_000) });
+    const said = (await r.text()).trim().slice(0, 500);
+    return r.ok ? said || 'The picture is kept.' : `THE PICTURE WAS NOT KEPT: ${said || `the project answered ${r.status}`}`;
+  } catch (e) { return `THE PICTURE WAS NOT KEPT: the project could not be reached (${e.cause?.code || e.name}). Ask it for a new pass, and look once more.`; }
+}
+
 /** Start the service. Resolves to { port, screenPort, browser, close }. */
 export async function startService({ keys, tokenHash, dir, port = 4451, screenPort = 4450, host = '0.0.0.0', address = null, exe = null, headless = false, local = false, idleMs, log = (t) => console.log(`${new Date().toISOString()} ${t}`), version = '0' }) {
   if (!keys.length || !keys.every((k) => /^[\w-]{43}$/.test(k))) throw new Error('BROWSER_KEYS is missing, or one of them is not a public key of 43 characters: the project that gives the passes says it.');
@@ -46,8 +55,14 @@ export async function startService({ keys, tokenHash, dir, port = 4451, screenPo
       { tab: TAB, fields: { type: 'array', items: { type: 'object', properties: { ref: REF, value: { type: 'string' } }, required: ['ref', 'value'] } } }, ['tab', 'fields'], ({ tab, fields }) => browser.fill(tab, fields)),
     tool('click', 'Press a link, a button or anything else on the page. When it leads to another page it is stopped, and the answer says which: get a pass for that address, then open it with the pass, or, for a form, click again with the pass. A button that saves, changes or orders something is not pressed.',
       { tab: TAB, ref: REF, pass: PASS }, ['tab', 'ref'], ({ tab, ref, pass = null }) => browser.click(tab, ref, pass ? check(pass) : null)),
-    tool('look', 'A picture of the tab as it shows now (1280 by 1000), of one part of it (ref), of the whole page (full), or of an area of the window drawn larger (area): use that to read small writing. It is not kept.',
-      { tab: TAB, ref: REF, full: { type: 'boolean' }, from: { type: 'integer', description: 'With full: how many pixels from the top it starts. One picture holds 5000.' }, page: { type: 'integer', description: 'The page of a PDF, counted from 1.' }, area: { type: 'array', items: { type: 'number' }, description: '[x, y, width, height] in the picture of the window, or of that page of the PDF. The smaller the area, the larger it is drawn.' } }, ['tab'], async ({ tab, ref = null, full = false, from = 0, area = null, page = null }) => { const r = await browser.look(tab, { ref, full, from, area, page }); return { text: `tab ${tab}${r.more ? `\n${r.more}` : ''}`, image: jpeg(r.picture) }; }, { readOnlyHint: true }),
+    tool('look', 'A picture of the tab as it shows now (1280 by 1000), of one part of it (ref), of the whole page (full), or of an area of the window drawn larger (area): use that to read small writing. It is kept nowhere, unless your project gave you a pass to keep it (keep).',
+      { tab: TAB, ref: REF, full: { type: 'boolean' }, from: { type: 'integer', description: 'With full: how many pixels from the top it starts. One picture holds 5000.' }, page: { type: 'integer', description: 'The page of a PDF, counted from 1.' }, area: { type: 'array', items: { type: 'number' }, description: '[x, y, width, height] in the picture of the window, or of that page of the PDF. The smaller the area, the larger it is drawn.' }, keep: { type: 'string', description: 'A pass from your project to keep this very picture: it is sent there. Not the pass that opened the page.' } }, ['tab'],
+      async ({ tab, ref = null, full = false, from = 0, area = null, page = null, keep = null }) => {
+        browser.tab(tab);
+        const to = keep ? check(keep, 'keep') : null;
+        const r = await browser.look(tab, { ref, full, from, area, page, ...(to ? { of: to.page } : {}) });
+        return { text: [`tab ${tab}`, r.more, to && await send(to.url, r.picture)].filter(Boolean).join('\n'), image: jpeg(r.picture) };
+      }),
     tool('act', 'Work with the page by hand, for a viewer of scans or a map, where the parts have no ref: steps in order, at places in the picture of the window. Answers with a picture of how it looks afterwards. Turning to another image in a viewer is a page to the archive: do first what your project says about that. A step that leads to another page is stopped as with click; do it again with a pass.',
       { tab: TAB, pass: PASS, steps: { type: 'array', items: { type: 'object', properties: {
         do: { type: 'string', enum: ['click', 'double_click', 'hover', 'scroll', 'drag', 'key', 'type', 'wait'] },

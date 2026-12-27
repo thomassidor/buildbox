@@ -192,7 +192,7 @@ export class Browser {
         // some pages load advertisements for a minute: what can be read by then is enough
         const e = await t.page.goto(pass.url, { waitUntil: 'domcontentloaded', timeout: 35_000 }).then(() => null, (x) => x);
         if (!e && !t.pdf) await t.page.waitForLoadState('load', { timeout: 8000 }).catch(() => {});
-        if (!t.pdf) await this.#steady(t, Math.min(6000, 44_000 - (Date.now() - since)));
+        if (!t.pdf) await this.#steady(t, Math.min(10_000, 44_000 - (Date.now() - since)));
         t.grant = null;
         return e;
       };
@@ -338,7 +338,8 @@ export class Browser {
       lines.forEach((l, i) => { if (l.toLowerCase().includes(want)) for (let k = Math.max(0, i - 2); k <= Math.min(lines.length - 1, i + 4); k++) keep.add(k); });
       // a long line (a register in one paragraph): the part with the word in it
       const cut = (l) => { if (l.length <= 700) return l; const k = Math.max(0, l.toLowerCase().indexOf(want) - 300); return `${k ? '…' : ''}${l.slice(k, k + 700)}…`; };
-      const out = [...keep].sort((a, b) => a - b).map((i) => cut(lines[i])).join('\n');
+      // where lines are left out it says so: what stands below may belong to something else than what stands above
+      const out = [...keep].sort((a, b) => a - b).map((i) => (i && !keep.has(i - 1) ? `  (…)\n${cut(lines[i])}` : cut(lines[i]))).join('\n');
       return [...head, '', out ? out.slice(0, PART) : `"${find}" is not on this page.`, ...(out.length > PART ? ['', `This is only a part of the places with "${find}": look for something more precise, or read the page with from.`] : [])].join('\n');
     }
     const at = Math.max(0, Number(from) || 0), end = Math.min(text.length, at + PART);
@@ -379,7 +380,7 @@ export class Browser {
       const n = await Promise.race([t.page.evaluate(() => document.body?.innerText.length ?? 0).catch(() => -1), wait(1500).then(() => -1)]);
       if (n !== last) { last = n; since = Date.now(); }
       // asked for something and not answered yet: a little more patience, but some pages always have a request open
-      else if (Date.now() - since >= (t.asking.size ? 2500 : 700)) return;
+      else if (Date.now() - since >= (t.asking.size ? 5000 : 700)) return;
       await wait(150);
     }
   }
@@ -485,9 +486,14 @@ export class Browser {
    * A JPEG of the page as the window shows it, of one part (ref), of all of it (full: 5000 pixels, counted from `from`), or of an
    * area [x, y, width, height] of the window, drawn larger: what the page has of detail there shows, as on a sharper screen.
    */
-  look(id, o = {}) {
+  /** of: the address of the page it has to be a picture of (one that a project keeps). */
+  look(id, { of = null, ...o } = {}) {
     const t = this.tab(id);
     return this.#turn(t, async () => {
+      if (of != null) {
+        if (![t.at, t.page.url()].some((u) => u && plain(u) === plain(of))) throw new BrowserError(`This tab does not show the page that the picture is to be kept of: ${of}`);
+        if (!o.ref && !o.full && !o.area && !await this.#pdf(t)) o.area = [0, 0, WIDTH, HEIGHT];   // drawn sharper than the plain window
+      }
       const picture = await this.#picture(t, o);
       const high = o.full && !o.area && !o.ref && !await this.#pdf(t) ? await t.page.evaluate(() => document.documentElement.scrollHeight).catch(() => 0) : 0;
       const end = Math.max(0, Number(o.from) || 0) + FULL;

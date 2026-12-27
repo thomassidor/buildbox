@@ -56,6 +56,8 @@ function pass(url, domains) {
 
 The agent gives the pass to the tool `open`, or to `click` for a form it filled in. Give your agents only `open`, `read`, `fill`, `click`, `act`, `look` and `close` of the server `buildbox-browser`: `sign_in_page` and `forget_sign_ins` are for you to ask for.
 
+To keep a picture of a page that is open, such as a scan in a viewer that has no address of its own, sign another pass and give it to `look` as `keep`. Its JSON is `{ k: 'keep', u, p, e, n }`: `p` is the page the picture has to be of, and `u` an address of yours with a secret in it that works once. The browser sends the JPEG there with a POST and passes your answer (a line of text) on to the agent.
+
 ## Testing a change
 
 `npm ci && npm test` here, with `BROWSER_EXE` naming a Chrome or Chromium (without one, those tests are skipped). GitHub Actions also builds the image and starts it locked down (`check-image.mjs`). A merge to `main` that changes this folder publishes `ghcr.io/thomassidor/buildbox-browser`.
