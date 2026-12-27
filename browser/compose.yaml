@@ -3,6 +3,7 @@
 services:
   browser:
     image: ghcr.io/thomassidor/buildbox-browser:latest
+    pull_policy: always  # so that building the project again is all an update takes
     container_name: buildbox-browser
     restart: unless-stopped
     init: true
