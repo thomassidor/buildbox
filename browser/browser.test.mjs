@@ -11,6 +11,7 @@ import crypto from 'node:crypto';
 import { passChecker, MAX_MS } from './pass.mjs';
 import { startEgress } from './egress.mjs';
 import { startService } from './service.mjs';
+import { changes } from './chrome.mjs';
 import { connect, hashToken } from './connect.mjs';
 
 const made = [];
@@ -84,6 +85,11 @@ before(async () => {
         c.onwheel = (e) => { e.preventDefault(); z *= e.deltaY < 0 ? 2 : .5; paint(); }; c.onmousedown = (e) => { d = [e.clientX - X, e.clientY - Y]; }; onmousemove = (e) => { if (d) { X = e.clientX - d[0]; Y = e.clientY - d[1]; paint(); } }; onmouseup = () => { d = null; };
         onkeydown = (e) => { if (e.key === 'ArrowRight') { X += 10; paint(); } }; paint();</script>`);
       if (req.url === '/register') { res.setHeader('Content-Type', 'text/html'); return res.end(`<!doctype html><title>Register</title><select aria-label="Page" onchange="document.getElementById('p').textContent = 'You are at page ' + this.value"><option>1</option><option>46</option></select><button onclick="document.getElementById('p').remove()">Hide</button><p id=p>You are at page 1</p>${Array.from({ length: 400 }, (_, i) => `<p>Entry ${i} of Nether Example, with some words about it</p>`).join('')}`); }
+      if (req.url === '/own') return html(`<body style="margin:0"><button id=s style="position:absolute;left:100px;top:100px;width:100px;height:40px" onclick="document.title='SAVED'"><b>Gem</b></button><button style="position:absolute;left:300px;top:100px;width:100px;height:40px" onclick="document.title='searched'">Gem søgning</button>
+        <iframe style="position:absolute;left:100px;top:300px;width:400px;height:200px;border:5px solid" srcdoc="<body style='margin:0'><button style='position:absolute;left:50px;top:50px;width:100px;height:40px' onclick='parent.document.title=&quot;SAVED&quot;'>Save to tree</button>"></iframe>
+        <form onsubmit="document.title='SAVED';return false" style="position:absolute;left:600px;top:100px"><input aria-label=Note><input type=submit value=Slet></form>`);
+      if (req.url === '/late') return html(`<div id=l>Loading</div><script>setTimeout(() => fetch('/item').then((r) => r.text()).then(() => { l.innerHTML = Array.from({ length: 50 }, (_, i) => '<p style="height:200px">Hit ' + i + '</p>').join(''); }), 300)</script>`);
+      if (req.url === '/item') return void setTimeout(() => res.end('x'), 1500);
       if (req.url.startsWith('/book.pdf')) { res.setHeader('Content-Type', 'application/pdf'); return res.end(PDF); }
       if (req.url === '/get?id=5') { res.setHeader('Content-Type', 'application/octet-stream'); res.setHeader('Content-Disposition', 'attachment; filename="book.pdf"'); return res.end(PDF); }
       if (req.url === '/broken.pdf') { res.setHeader('Content-Type', 'application/pdf'); return res.end('nothing of the kind'); }
@@ -321,4 +327,28 @@ test('the owner signs in on a page that opens once with a code, and nothing type
   await new Promise((q) => setTimeout(q, 600));
   await assert.rejects(ask({ path: '/' }), 'the port is closed');
   assert.ok(!x.log.join('\n').match(/anna|Hush/), x.log.join('\n'));
+});
+
+test('nothing is saved or changed in the owner\'s name, a list may come late, and a long page is shown in parts', { timeout: 120_000 }, async (t) => {
+  for (const x of ['Gem', 'Save to tree', '💾 Gem', 'New Dataentry', 'Slet', 'Buy now', 'Opret konto']) assert.ok(changes(x), x);
+  for (const x of ['Gem søgning', 'Søg', 'Search', 'Edit search', 'Gemini', 'Originals', 'Næste', '5', '', 'Order by year', 'Saved records', 'Accept cookies']) assert.ok(!changes(x), x);
+  const x = await service(t);
+  if (!x) return;
+  const { call, pass, ref } = x;
+  const p = await call('open', { pass: pass('/own') });
+  const title = async () => /title: (.*)/.exec((await call('read', { tab: 1 })).text)[1];
+  const no = async (r) => { assert.ok(r.isError && /was not pressed/.test(r.text), r.text); assert.equal(await title(), 'Test'); };
+  await no(await call('click', { tab: 1, ref: ref(p.text, 'Gem') }));
+  await no(await call('act', { tab: 1, steps: [{ do: 'click', at: [150, 120] }] }));
+  await no(await call('act', { tab: 1, steps: [{ do: 'click', at: [205, 375] }] }));
+  await no(await call('act', { tab: 1, steps: [{ do: 'click', at: [640, 110] }, { do: 'type', text: 'x' }, { do: 'key', key: 'Enter' }] }));
+  assert.ok(!(await call('act', { tab: 1, steps: [{ do: 'click', at: [350, 120] }] })).isError);
+  assert.equal(await title(), 'searched');
+
+  assert.match((await call('open', { pass: pass('/late'), tab: 1 })).text, /Hit 49/);
+  const first = await call('look', { tab: 1, full: true });
+  assert.match(first.text, /pixels high, and this ends at 5000/);
+  assert.equal(size(first.image)[1], 5000);
+  const rest = await call('look', { tab: 1, full: true, from: 10_000 });
+  assert.ok(!/look again/.test(rest.text) && size(rest.image)[1] < 5000, rest.text);
 });
