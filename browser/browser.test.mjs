@@ -83,6 +83,7 @@ before(async () => {
         const g = c.getContext('2d'); let z = 1, X = 0, Y = 0, d; const paint = () => { g.fillStyle = '#eee'; g.fillRect(0, 0, 1280, 800); g.fillStyle = '#c00'; g.fillRect(X, Y, 100 * z, 100 * z); document.title = 'z' + z + ' x' + Math.round(X) + ' y' + Math.round(Y); };
         c.onwheel = (e) => { e.preventDefault(); z *= e.deltaY < 0 ? 2 : .5; paint(); }; c.onmousedown = (e) => { d = [e.clientX - X, e.clientY - Y]; }; onmousemove = (e) => { if (d) { X = e.clientX - d[0]; Y = e.clientY - d[1]; paint(); } }; onmouseup = () => { d = null; };
         onkeydown = (e) => { if (e.key === 'ArrowRight') { X += 10; paint(); } }; paint();</script>`);
+      if (req.url === '/register') { res.setHeader('Content-Type', 'text/html'); return res.end(`<!doctype html><title>Register</title><select aria-label="Page" onchange="document.getElementById('p').textContent = 'You are at page ' + this.value"><option>1</option><option>46</option></select><button onclick="document.getElementById('p').remove()">Hide</button><p id=p>You are at page 1</p>${Array.from({ length: 400 }, (_, i) => `<p>Entry ${i} of Nether Example, with some words about it</p>`).join('')}`); }
       if (req.url.startsWith('/book.pdf')) { res.setHeader('Content-Type', 'application/pdf'); return res.end(PDF); }
       if (req.url === '/get?id=5') { res.setHeader('Content-Type', 'application/octet-stream'); res.setHeader('Content-Disposition', 'attachment; filename="book.pdf"'); return res.end(PDF); }
       if (req.url === '/broken.pdf') { res.setHeader('Content-Type', 'application/pdf'); return res.end('nothing of the kind'); }
@@ -199,7 +200,7 @@ test('the browser opens only what it has a pass for', { timeout: 120_000 }, asyn
 test('a PDF is fetched once, and then has its text, a search and pictures of its pages', { timeout: 120_000 }, async (t) => {
   const x = await service(t);
   if (!x) return;
-  const { call, pass, s } = x;
+  const { call, pass, s, ref } = x;
   got = [];
   const p = await call('open', { pass: pass('/book.pdf#page=2') });
   if (p.isError && /poppler-utils/.test(p.text)) return t.skip(p.text);
@@ -218,6 +219,15 @@ test('a PDF is fetched once, and then has its text, a search and pictures of its
   const cut = await call('open', { pass: pass('/cut.pdf'), tab: 1 });
   assert.ok(cut.isError && /only its first .* arrived\. That can be chance/.test(cut.text), cut.text);
   assert.deepEqual(['/once.pdf', '/cut.pdf'].map((x) => got.filter((u) => u.endsWith(x)).length), [2, 2]);
+
+  // a step on a long page answers with what is new, not with all of it again
+  const reg = await call('open', { pass: pass('/register'), tab: 1 });
+  const turned = await call('fill', { tab: 1, fields: [{ ref: ref(reg.text, 'Page'), value: '46' }] });
+  assert.match(turned.text, /New or changed on the page:[^]*You are at page 46/);
+  assert.ok(turned.text.length < 1500 && !turned.text.includes('Entry 7 '), `${turned.text.length} characters`);
+  assert.match((await call('click', { tab: 1, ref: ref(reg.text, 'Hide') })).text, /earlier lines are gone or changed/);
+  assert.match((await call('read', { tab: 1 })).text, /Entry 7 /);
+  assert.match((await call('read', { tab: 1, find: 'entry' })).text, /only a part of the places/);
 
   // one that is sent as a download, one that takes its time, and one that is no PDF
   assert.match((await call('open', { pass: pass('/get?id=5'), tab: 1 })).text, /A PDF of 3 pages/);

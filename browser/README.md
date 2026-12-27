@@ -30,7 +30,7 @@ What it can't promise:
 3. **Create the project.** Container Manager → Project → Create, name `buildbox-browser`, path `docker/buildbox-browser`, and paste [compose.yaml](compose.yaml) with the three values filled in.
 4. **Sign in.** Start a new session in that folder and ask: *open the sign-in page for archive.example*. Open the address it gives on your phone and accept the warning about the certificate, which was made on your own NAS. The code is in Container Manager → Container → `buildbox-browser` → Log. Sign in, and press **Done**.
 
-To be signed out everywhere, ask a session to *forget the sign-ins of the browser*. To update, build the project again after pulling the image.
+To be signed out everywhere, ask a session to *forget the sign-ins of the browser*. To update, stop the project and build it again: it fetches the newest image, and the sign-ins stay. Don't do it while agents are using the browser.
 
 Chrome runs only while it's used, and takes about 1 GB with a few pages open. Its own sandbox needs something many NAS systems don't have; the log says so, and then the container alone holds it.
 

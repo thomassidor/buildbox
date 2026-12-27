@@ -15,6 +15,7 @@ const MAX_TABS = 9;                // several agents at once, a few each; a PDF 
 const MAX_ALL = 24;
 const WIDTH = 1280, HEIGHT = 1000; // the window, which the pictures and act's places are measured in
 const PART = 18_000;               // characters of a page in one answer
+const SHORT = 5000;                // a longer page is not repeated when a step changed a part of it
 const CHECK = /too many requests|unusual traffic|are you a robot|verify(ing)? (that )?you are (a )?human|not a bot|captcha|access denied|request (was )?blocked/i;
 const PDF_MAX = 400 * 1024 * 1024;
 const PATIENCE = 40_000;           // how long an answer waits for a PDF that is on its way; after a minute nobody listens
@@ -298,7 +299,8 @@ export class Browser {
     return this.#viewPage(t, o);
   }
 
-  async #viewPage(t, { from = 0, find = null, brief = false } = {}) {
+  /** news: after a step on a page that was read already, only what is new on it. */
+  async #viewPage(t, { from = 0, find = null, brief = false, news = false } = {}) {
     const text = await t.page.ariaSnapshot({ mode: 'ai', timeout: 15_000 }).catch(() => '');
     const signIn = await t.page.locator('input[type=password]:visible').count().catch(() => 0);
     const head = [`tab ${t.id}: ${t.page.url()}`, `title: ${await t.page.title().catch(() => '')}`];
@@ -309,13 +311,19 @@ export class Browser {
     if (signIn) head.push('', 'This page has a field for a password. If it asks for a sign-in before it shows what you came for, the owner is signed out here (signed out): report that, and leave the page.');
     if (text.length < 6000 && CHECK.test(text)) head.push('', 'This looks like a refusal or a check for robots. If it is, report it and stop using this site. Do not try to get past it.');
     if (brief) return head.join('\n');
+    const lines = text.split('\n'), before = t.seen?.url === t.page.url() ? t.seen.lines : null;
+    t.seen = { url: t.page.url(), lines: new Set(lines) };
+    if (news && before && text.length > SHORT) {
+      const fresh = lines.filter((l) => !before.has(l)).join('\n'), gone = [...before].filter((l) => !t.seen.lines.has(l)).length;
+      if (fresh.length < text.length / 2) return [...head, '', fresh ? `New or changed on the page:\n${fresh.slice(0, PART)}${fresh.length > PART ? '\n(there is more)' : ''}` : gone ? 'Nothing new on the page.' : 'Nothing on the page has changed in its text.', '', `${gone ? `${gone} earlier lines are gone or changed. ` : ''}The rest is as it was; read gives the whole page.`].join('\n');
+    }
     if (find) {
-      const lines = text.split('\n'), want = String(find).toLowerCase(), keep = new Set();
+      const want = String(find).toLowerCase(), keep = new Set();
       lines.forEach((l, i) => { if (l.toLowerCase().includes(want)) for (let k = Math.max(0, i - 2); k <= Math.min(lines.length - 1, i + 4); k++) keep.add(k); });
       // a long line (a register in one paragraph): the part with the word in it
       const cut = (l) => { if (l.length <= 700) return l; const k = Math.max(0, l.toLowerCase().indexOf(want) - 300); return `${k ? '…' : ''}${l.slice(k, k + 700)}…`; };
       const out = [...keep].sort((a, b) => a - b).map((i) => cut(lines[i])).join('\n');
-      return [...head, '', out ? out.slice(0, PART) : `"${find}" is not on this page.`].join('\n');
+      return [...head, '', out ? out.slice(0, PART) : `"${find}" is not on this page.`, ...(out.length > PART ? ['', `This is only a part of the places with "${find}": look for something more precise, or read the page with from.`] : [])].join('\n');
     }
     const at = Math.max(0, Number(from) || 0), end = Math.min(text.length, at + PART);
     return [...head, '', text.slice(at, end) || '(no text)', ...(end < text.length ? ['', `The page goes on: ${text.length - end} more characters. Call read with from: ${end}, or with find: a word.`] : [])].join('\n');
@@ -343,7 +351,7 @@ export class Browser {
           else await el.fill(String(value), { timeout: 5000 });
         } catch (e) { throw new BrowserError(`${ref} could not be filled in: ${String(e.message).split('\n')[0]}`); }
       }
-      return this.#view(t);
+      return this.#view(t, { news: true });
     });
   }
 
@@ -370,7 +378,7 @@ export class Browser {
         const el = this.#ref(t, ref);
         await el.click({ timeout: 8000, noWaitAfter: true }).catch((e) => { throw new BrowserError(`${ref} could not be clicked: ${String(e.message).split('\n')[0]}. Read the page again for its refs.`); });
       });
-      return this.#view(t);
+      return this.#view(t, { news: true });
     });
   }
 
