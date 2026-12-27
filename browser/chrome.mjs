@@ -14,6 +14,7 @@ const TAB_IDLE_MS = 20 * 60_000;   // a tab whose agent is gone
 const MAX_TABS = 9;                // several agents at once, a few each; a PDF is a file, and hardly counts
 const MAX_ALL = 24;
 const WIDTH = 1280, HEIGHT = 1000; // the window, which the pictures and act's places are measured in
+const FULL = 5000;                 // pixels of a page in one picture of all of it
 const PART = 18_000;               // characters of a page in one answer
 const SHORT = 5000;                // a longer page is not repeated when a step changed a part of it
 const CHECK = /too many requests|unusual traffic|are you a robot|verify(ing)? (that )?you are (a )?human|not a bot|captcha|access denied|request (was )?blocked/i;
@@ -28,6 +29,17 @@ const samePage = (a, b) => { try { const x = new URL(a), y = new URL(b); return 
 const within = (u, domains) => { try { const h = new URL(u).hostname.toLowerCase(); return domains.some((d) => h === d || h.endsWith(`.${d}`)); } catch { return false; } };
 
 export class BrowserError extends Error {}
+
+// A signed-in page also has what changes things in the owner's name: a register to type in, a tree to add to, a shop.
+const CHANGES = /^[^\p{L}]*(gem|save|slet|slett|delete|opret|create|rediger|redigér|edit|new data ?entry|data ?entry|add to|føj til|tilføj til|publish|udgiv|upload|comment|kommenter|buy|køb|order|bestil|subscribe|abonnér|abonner|zapisz|usuń|kup|speichern|löschen|kaufen|spara|lagre)(?!\p{L})/iu;
+const HARMLESS = /search|søg|filter|filtr|suche|szuk|sök|cookie|order by/iu;
+export const changes = (name) => CHANGES.test(name) && !HARMLESS.test(name);
+/** In the page: the name of the button or link an element is (in); with enter, of the button that Enter there presses. */
+const nameOf = (e, enter) => {
+  let b = e?.closest?.('button, a, summary, input[type=submit], input[type=button], input[type=image], [role=button], [role=menuitem], [onclick]');
+  if (!b && enter && e?.form) b = e.form.querySelector('[type=submit], [type=image], button:not([type=button]):not([type=reset])');
+  return b ? String(b.getAttribute('aria-label') || (b.tagName === 'INPUT' ? b.value || b.alt : b.innerText) || b.title || '').trim().replace(/\s+/g, ' ').slice(0, 80) : '';
+};
 
 export class Browser {
   /**
@@ -180,7 +192,7 @@ export class Browser {
         // some pages load advertisements for a minute: what can be read by then is enough
         const e = await t.page.goto(pass.url, { waitUntil: 'domcontentloaded', timeout: 35_000 }).then(() => null, (x) => x);
         if (!e && !t.pdf) await t.page.waitForLoadState('load', { timeout: 8000 }).catch(() => {});
-        await wait(t.pdf ? 0 : 700);
+        if (!t.pdf) await this.#steady(t, Math.min(6000, 44_000 - (Date.now() - since)));
         t.grant = null;
         return e;
       };
@@ -201,6 +213,10 @@ export class Browser {
   /** Stop every page that the tab was not given: only the main frame's documents are held up, all else goes through. */
   async #guard(t) {
     const cdp = t.cdp = await this.ctx.newCDPSession(t.page);
+    t.asking = new Set();
+    t.page.on('request', (r) => { if (['xhr', 'fetch'].includes(r.resourceType())) t.asking.add(r); });
+    for (const over of ['requestfinished', 'requestfailed']) t.page.on(over, (r) => t.asking.delete(r));
+    t.page.on('framenavigated', (f) => { if (f === t.page.mainFrame()) t.asking.clear(); });
     const main = (await cdp.send('Page.getFrameTree')).frameTree.frame.id;
     cdp.on('Fetch.requestPaused', (e) => {
       if (e.responseStatusCode !== undefined || e.responseErrorReason) return void this.#answered(t, e, main);
@@ -356,6 +372,45 @@ export class Browser {
   }
 
   /** Do something that may lead to another page: it opens with the pass for it, and is stopped without one. */
+  /** Waits until the page stops filling itself in: many show an empty list first and fetch what is in it afterwards. */
+  async #steady(t, max) {
+    const until = Date.now() + Math.max(700, max);
+    for (let last = null, since = Date.now(); Date.now() < until && !t.refused;) {
+      const n = await Promise.race([t.page.evaluate(() => document.body?.innerText.length ?? 0).catch(() => -1), wait(1500).then(() => -1)]);
+      if (n !== last) { last = n; since = Date.now(); }
+      // asked for something and not answered yet: a little more patience, but some pages always have a request open
+      else if (Date.now() - since >= (t.asking.size ? 2500 : 700)) return;
+      await wait(150);
+    }
+  }
+
+  /** Throws when a click at a place in the window (or on el, or Enter where the keyboard is) would change something in the owner's name. */
+  async #onlyLooks(t, { el = null, at = null }) {
+    const name = async () => {
+      if (el) return el.evaluate(nameOf, false, { timeout: 5000 });
+      let frame = t.page.mainFrame(), [x, y] = at || [0, 0];
+      for (let deep = 0; deep < 5; deep++) {
+        const h = (await frame.evaluateHandle((p) => {
+          let e = p ? document.elementFromPoint(...p) : document.activeElement;
+          for (let i; e?.shadowRoot && (i = p ? e.shadowRoot.elementFromPoint(...p) : e.shadowRoot.activeElement) && i !== e;) e = i;
+          return e;
+        }, at && [x, y])).asElement();
+        if (!h) return '';
+        const inner = await h.contentFrame();
+        if (!inner) return h.evaluate(nameOf, !at);
+        // the box is measured from the window, a place in the frame from the frame
+        const b = await h.boundingBox(), edge = await h.evaluate((e) => [e.clientLeft, e.clientTop]);
+        [x, y] = [at[0] - (b?.x ?? 0) - edge[0], at[1] - (b?.y ?? 0) - edge[1]];
+        frame = inner;
+      }
+      return '';
+    };
+    let found = null;
+    for (let i = 0; found === null && i < 3; i++) { if (i) await wait(700); found = await Promise.race([name().catch(() => null), wait(4000).then(() => null)]); }
+    if (found === null && !el) throw new BrowserError('The page is busy, so it is not known what is there to press. Look again, then try once more.');
+    if (found && changes(found)) throw new BrowserError(`"${found}" was not pressed: it may save, change or order something in the owner's name. Only look and search here. Steps before it, if any, were done.`);
+  }
+
   async #leading(t, pass, fn) {
     t.refused = null;
     t.grant = pass && { url: plain(pass.url), domains: pass.domains, id: null, click: true };
@@ -366,7 +421,7 @@ export class Browser {
       await fn();
       await wait(700);
       if (t.grant?.id) await t.page.waitForLoadState('load', { timeout: 25_000 }).catch(() => {});
-      await wait(500);
+      await this.#steady(t, 6000);
     } finally { t.grant = null; }
   }
 
@@ -376,6 +431,7 @@ export class Browser {
     return this.#turn(t, async () => {
       await this.#leading(t, pass, async () => {
         const el = this.#ref(t, ref);
+        await this.#onlyLooks(t, { el });
         await el.click({ timeout: 8000, noWaitAfter: true }).catch((e) => { throw new BrowserError(`${ref} could not be clicked: ${String(e.message).split('\n')[0]}. Read the page again for its refs.`); });
       });
       return this.#view(t, { news: true });
@@ -397,7 +453,7 @@ export class Browser {
     const mid = [WIDTH / 2, HEIGHT / 2];
     const run = steps.map((s) => {
       const m = t.page.mouse;
-      if (s.do === 'click' || s.do === 'double_click') { const p = at(s.at); return () => m.click(...p, { clickCount: s.do === 'click' ? 1 : 2 }); }
+      if (s.do === 'click' || s.do === 'double_click') { const p = at(s.at); return async () => { await this.#onlyLooks(t, { at: p }); await m.click(...p, { clickCount: s.do === 'click' ? 1 : 2 }); }; }
       if (s.do === 'hover') { const p = at(s.at); return () => m.move(...p); }
       if (s.do === 'scroll') {
         const p = at(s.at || mid), dy = Number(s.down) || 0, dx = Number(s.right) || 0;
@@ -405,7 +461,7 @@ export class Browser {
         return async () => { await m.move(...p); if (s.ctrl) await t.page.keyboard.down('Control'); try { await m.wheel(dx, dy); } finally { if (s.ctrl) await t.page.keyboard.up('Control'); } };
       }
       if (s.do === 'drag') { const a = at(s.at), b = at(s.to); return async () => { await m.move(...a); await m.down(); try { await m.move(...b, { steps: 12 }); } finally { await m.up(); } }; }
-      if (s.do === 'key') { if (!KEYS.has(s.key)) throw new BrowserError(`The keys are ${[...KEYS].join(', ')}.`); return async () => { await this.#noSignIn(t); await t.page.keyboard.press(s.key); }; }
+      if (s.do === 'key') { if (!KEYS.has(s.key)) throw new BrowserError(`The keys are ${[...KEYS].join(', ')}.`); return async () => { await this.#noSignIn(t); if (s.key === 'Enter' || s.key === 'Space') await this.#onlyLooks(t, {}); await t.page.keyboard.press(s.key); }; }
       if (s.do === 'type') return async () => { await this.#noSignIn(t); await t.page.keyboard.insertText(String(s.text ?? '').slice(0, 500)); };
       if (s.do === 'wait') return () => wait(Math.min(10, Math.max(0, Number(s.seconds) || 1)) * 1000);
       throw new BrowserError('A step does one of: click, double_click, hover, scroll, drag, key, type, wait.');
@@ -426,12 +482,20 @@ export class Browser {
   }
 
   /**
-   * A JPEG of the page as the window shows it, of one part (ref), of all of it (full: the first 5000 pixels), or of an
+   * A JPEG of the page as the window shows it, of one part (ref), of all of it (full: 5000 pixels, counted from `from`), or of an
    * area [x, y, width, height] of the window, drawn larger: what the page has of detail there shows, as on a sharper screen.
    */
-  look(id, o) { const t = this.tab(id); return this.#turn(t, () => this.#picture(t, o)); }
+  look(id, o = {}) {
+    const t = this.tab(id);
+    return this.#turn(t, async () => {
+      const picture = await this.#picture(t, o);
+      const high = o.full && !o.area && !o.ref && !await this.#pdf(t) ? await t.page.evaluate(() => document.documentElement.scrollHeight).catch(() => 0) : 0;
+      const end = Math.max(0, Number(o.from) || 0) + FULL;
+      return { picture, more: high > end ? `The page is ${high} pixels high, and this ends at ${end}: look again with full and from: ${end} for what follows.` : '' };
+    });
+  }
 
-  async #picture(t, { ref = null, full = false, area = null, page = null } = {}) {
+  async #picture(t, { ref = null, full = false, from = 0, area = null, page = null } = {}) {
     const pdf = await this.#pdf(t);
     if (pdf) {
       const n = page == null ? Number(/#(?:.*&)?page=(\d+)/.exec(t.at || '')?.[1]) || 1 : Number(page);
@@ -452,7 +516,7 @@ export class Browser {
     }
     const o = { type: 'jpeg', quality: 75, scale: 'css', timeout: 15_000 };
     if (ref) await this.#ref(t, ref).scrollIntoViewIfNeeded({ timeout: 5000 }).catch(() => {});
-    try { return await (ref ? this.#ref(t, ref).screenshot(o) : t.page.screenshot({ ...o, ...(full ? { fullPage: true, clip: await t.page.evaluate(() => ({ x: 0, y: 0, width: innerWidth, height: Math.min(document.documentElement.scrollHeight, 5000) })) } : {}) })); } catch (e) {
+    try { return await (ref ? this.#ref(t, ref).screenshot(o) : t.page.screenshot({ ...o, ...(full ? { fullPage: true, clip: await t.page.evaluate(([from, most]) => { const high = document.documentElement.scrollHeight, y = Math.max(0, Math.min(from, high - 100)); return { x: 0, y, width: innerWidth, height: Math.min(high - y, most) }; }, [Number(from) || 0, FULL]) } : {}) })); } catch (e) {
       throw new BrowserError(`No picture: ${String(e.message).split('\n')[0]}`);
     }
   }
