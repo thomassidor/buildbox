@@ -188,10 +188,20 @@ export class Browser {
       t.at = pass.url;
       const since = Date.now();
       const go = async () => {
-        t.grant = { url: plain(pass.url), domains: pass.domains, id: null };
+        // again: some sites load the same address once more on a first visit, when their cookies are set
+        const g = t.grant = { url: plain(pass.url), domains: pass.domains, id: null, again: 1 };
         // some pages load advertisements for a minute: what can be read by then is enough
-        const e = await t.page.goto(pass.url, { waitUntil: 'domcontentloaded', timeout: 35_000 }).then(() => null, (x) => x);
-        if (!e && !t.pdf) await t.page.waitForLoadState('load', { timeout: 8000 }).catch(() => {});
+        // what was stopped may never finish: a moment for the page it was on, and no more
+        let over = false;
+        const stopped = async () => { while (!over && !t.refused) await wait(100); await wait(2000); return null; };
+        const opened = async () => {
+          const e = await t.page.goto(pass.url, { waitUntil: 'domcontentloaded', timeout: 35_000 }).then(() => null, (x) => x);
+          if (!e || g.again || t.refused) return e;
+          return t.page.waitForLoadState('domcontentloaded', { timeout: Math.max(1000, 35_000 - (Date.now() - since)) }).then(() => null, (x) => x);
+        };
+        const e = await Promise.race([opened(), stopped()]);
+        over = true;
+        if (!e && !t.pdf && !t.refused) await t.page.waitForLoadState('load', { timeout: 8000 }).catch(() => {});
         if (!t.pdf) await this.#steady(t, Math.min(10_000, 44_000 - (Date.now() - since)));
         t.grant = null;
         return e;
@@ -225,9 +235,10 @@ export class Browser {
       if (!ok && g) {
         if (g.id && e.redirectedRequestId === g.id) ok = within(url, g.domains);
         else if (!g.id) ok = g.click ? samePage(url, g.url) : url === g.url;
+        else if (g.again && url === g.url && e.request.method === 'GET') { ok = true; g.again--; }
         if (ok) g.id = e.requestId;
       }
-      if (!ok) t.refused = url;
+      if (!ok) { t.refused = url; cdp.send('Page.stopLoading').catch(() => {}); }
       cdp.send(...(ok ? ['Fetch.continueRequest', { requestId: e.requestId }] : ['Fetch.failRequest', { requestId: e.requestId, errorReason: 'Aborted' }])).catch(() => {});
     });
     await cdp.send('Fetch.enable', { patterns: [{ resourceType: 'Document', requestStage: 'Request' }, { resourceType: 'Document', requestStage: 'Response' }] });
@@ -317,7 +328,10 @@ export class Browser {
 
   /** news: after a step on a page that was read already, only what is new on it. */
   async #viewPage(t, { from = 0, find = null, brief = false, news = false } = {}) {
-    const text = await t.page.ariaSnapshot({ mode: 'ai', timeout: 15_000 }).catch(() => '');
+    const snap = () => t.page.ariaSnapshot({ mode: 'ai', timeout: t.refused ? 4000 : 15_000 }).catch(() => '');
+    let text = await snap();
+    // caught between two pages
+    if (!text && !t.refused) { await wait(1500); text = await snap(); }
     const signIn = await t.page.locator('input[type=password]:visible').count().catch(() => 0);
     const head = [`tab ${t.id}: ${t.page.url()}`, `title: ${await t.page.title().catch(() => '')}`];
     if (t.refused) {
@@ -343,7 +357,7 @@ export class Browser {
       return [...head, '', out ? out.slice(0, PART) : `"${find}" is not on this page.`, ...(out.length > PART ? ['', `This is only a part of the places with "${find}": look for something more precise, or read the page with from.`] : [])].join('\n');
     }
     const at = Math.max(0, Number(from) || 0), end = Math.min(text.length, at + PART);
-    return [...head, '', text.slice(at, end) || '(no text)', ...(end < text.length ? ['', `The page goes on: ${text.length - end} more characters. Call read with from: ${end}, or with find: a word.`] : [])].join('\n');
+    return [...head, '', text.slice(at, end) || (t.refused || at ? '(no text)' : '(no text. A slow page may still be on its way: call read for this tab in a moment. Do not open it again.)'), ...(end < text.length ? ['', `The page goes on: ${text.length - end} more characters. Call read with from: ${end}, or with find: a word.`] : [])].join('\n');
   }
 
   read(id, o) { const t = this.tab(id); return this.#turn(t, () => this.#view(t, o)); }
@@ -379,8 +393,8 @@ export class Browser {
     for (let last = null, since = Date.now(); Date.now() < until && !t.refused;) {
       const n = await Promise.race([t.page.evaluate(() => document.body?.innerText.length ?? 0).catch(() => -1), wait(1500).then(() => -1)]);
       if (n !== last) { last = n; since = Date.now(); }
-      // asked for something and not answered yet: a little more patience, but some pages always have a request open
-      else if (Date.now() - since >= (t.asking.size ? 5000 : 700)) return;
+      // asked for something and not answered yet, or nothing to read: a little more patience, but some pages always have a request open
+      else if (Date.now() - since >= (t.asking.size || n < 1 ? 5000 : 700)) return;
       await wait(150);
     }
   }
