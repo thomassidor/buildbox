@@ -93,6 +93,10 @@ before(async () => {
       if (req.url === '/login') return html('<form method=post action=/in><input name=u aria-label=Name><input name=p type=password aria-label=Password><button>Sign in</button></form>');
       if (req.url === '/form') return html('<form method=post action=/result><input name=q aria-label="Family name"><button>Search</button></form>');
       if (req.url === '/result') return html(`<h1>Result for ${body.replace(/[^\w=]/g, '')}</h1>`);
+      if (req.url === '/first') return html(got.filter((u) => u.endsWith('/first')).length > 1 ? '<h1>The register</h1>' : '<script>setTimeout(() => location.reload(), 900)</script>');
+      if (req.url === '/quick') return html(got.filter((u) => u.endsWith('/quick')).length > 1 ? '<h1>The index</h1>' : '<script>location.replace(location.href)</script>');
+      if (req.url === '/round') return html('<script>location.reload()</script>');
+      if (req.url === '/empty') return html('');
       if (req.url === '/script') return html('<h1>Here</h1><script>setTimeout(() => { location.href = "/hidden"; }, 50)</script>');
       if (req.url === '/viewer') return html(`<body style="margin:0;height:3000px"><canvas id=c width=1280 height=800 style="display:block"></canvas><a href="/page/7" style="position:absolute;left:600px;top:850px">x</a><script>
         const g = c.getContext('2d'); let z = 1, X = 0, Y = 0, d; const paint = () => { g.fillStyle = '#eee'; g.fillRect(0, 0, 1280, 800); g.fillStyle = '#c00'; g.fillRect(X, Y, 100 * z, 100 * z); document.title = 'z' + z + ' x' + Math.round(X) + ' y' + Math.round(Y); };
@@ -176,6 +180,13 @@ test('the browser opens only what it has a pass for', { timeout: 120_000 }, asyn
   assert.ok(!got.some((u) => u.includes('/other')));
   assert.match((await call('open', { pass: pass('/script'), tab: 1 })).text, /STOPPED: .*\/hidden/);
   assert.ok(!got.some((u) => u.includes('/hidden')));
+
+  // a page that loads itself once more on a first visit opens with its one pass; one that goes on doing so is stopped
+  assert.match((await call('open', { pass: pass('/first'), tab: 1 })).text, /The register/);
+  assert.match((await call('open', { pass: pass('/quick'), tab: 1 })).text, /The index/);
+  assert.match((await call('open', { pass: pass('/round'), tab: 1 })).text, /STOPPED: .*\/round/);
+  assert.equal(got.filter((u) => u.endsWith('/round')).length, 2);
+  assert.match((await call('open', { pass: pass('/empty'), tab: 1 })).text, /no text\. A slow page/);
 
   // a form keeps what was filled in: the same button, with a pass
   let f = await call('open', { pass: pass('/form'), tab: 1 });
