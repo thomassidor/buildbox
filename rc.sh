@@ -22,9 +22,9 @@
 #   rc.sh login                           logs Claude Code and, if you like, the GitHub CLI in (what isn't
 #                                         already), in a terminal; without one, the setup page does the same
 #   rc.sh install                         installs what the container lacks: tmux, Claude Code, the
-#                                         GitHub CLI (gh), python (python-is-python3, Pillow), knip and
-#                                         jscpd (dead code, copy-paste), and what state/extras lists
-#                                         (`chromium`: a browser for renders, also on the PATH)
+#                                         GitHub CLI (gh), python (python-is-python3, Pillow), and what
+#                                         state/extras lists (`chromium`: a browser for renders, also on
+#                                         the PATH; `code-checks`: knip and jscpd, for dead and copied code)
 #
 # One `claude remote-control` serves every session in its folder, so a worktree is only for
 # work that needs its own copy of the code. Setting up a folder runs its .buildbox/setup.sh
@@ -297,7 +297,7 @@ install_extras_now() {
   { command -v python >/dev/null && python3 -c 'import PIL' 2>/dev/null; } ||
     { log "installing python-is-python3 and python3-pil"; apt-get update -q && apt-get install -y -q python-is-python3 python3-pil; } ||
     log "installing python failed"
-  code_checks_work || { log "installing knip and jscpd"; install_code_checks >> "$STATE/install.log" 2>&1; } ||
+  ! extra code-checks || code_checks_work || { log "installing knip and jscpd"; install_code_checks >> "$STATE/install.log" 2>&1; } ||
     log "installing knip and jscpd failed; see state/install.log"
   extra chromium && install_chromium
   return 0
@@ -329,7 +329,7 @@ install_gh() {
     apt-get update -q && apt-get install -y -q gh
 }
 
-# Code checks for any JS/TS repo: knip (unused files, exports and dependencies) and jscpd (copy-paste).
+# code-checks in state/extras, for JS/TS repos: knip (unused files, exports and dependencies) and jscpd (copy-paste).
 # knip parses with oxc-parser, whose native build dies with "Illegal instruction" on a CPU without
 # AVX2, such as the low-power CPUs in many NAS models. There it gets oxc-parser's WebAssembly build: installed
 # globally (with its own dependencies) and linked into knip, and the native build removed, so

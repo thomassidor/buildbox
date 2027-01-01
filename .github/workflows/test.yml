@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       # The runner's image has it.
-      - run: shellcheck rc.sh test.sh test-compose.sh chromium-render
+      - run: shellcheck rc.sh test.sh test-compose.sh chromium-render leak-check.sh
   test:
     runs-on: ubuntu-latest
     strategy:
