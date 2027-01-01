@@ -14,6 +14,8 @@ services:
       BROWSER_TOKEN: ""
       # The sign-in page as your phone reaches it, with the NAS's address: https://192.168.1.10:4450
       BROWSER_PAGE: ""
+      # More words for buttons it never presses, with commas, for a site in a language README.md doesn't list.
+      # BROWSER_NEVER_PRESS: "tallenna, poista"
     ports:
       - "4450:4450"  # the sign-in page, only there for the minutes it's asked for
       - "4451:4451"  # for the sessions on the box, with their token

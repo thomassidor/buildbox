@@ -11,7 +11,7 @@ import crypto from 'node:crypto';
 import { passChecker, MAX_MS } from './pass.mjs';
 import { startEgress } from './egress.mjs';
 import { startService } from './service.mjs';
-import { changes } from './chrome.mjs';
+import { changes, changesWith } from './chrome.mjs';
 import { connect, hashToken } from './connect.mjs';
 
 const made = [];
@@ -142,10 +142,10 @@ test('the browser\'s way out leads to websites only, not to the home network', a
 const EXE = [process.env.BROWSER_EXE, '/usr/bin/google-chrome', 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'].find((f) => f && fs.existsSync(f)) || null;
 const freePort = () => new Promise((r) => { const s = http.createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => r(port)); }); });
 
-async function service(t) {
+async function service(t, more = {}) {
   if (!EXE) { t.skip('no browser on this machine'); return null; }
   const { key, publicKey } = newProject(), token = crypto.randomUUID(), log = [], screenPort = await freePort();
-  const s = await startService({ keys: [publicKey], tokenHash: hashToken(token), dir: tmpdir(), port: 0, screenPort, host: '127.0.0.1', exe: EXE, headless: true, local: true, log: (x) => log.push(x) });
+  const s = await startService({ keys: [publicKey], tokenHash: hashToken(token), dir: tmpdir(), port: 0, screenPort, host: '127.0.0.1', exe: EXE, headless: true, local: true, log: (x) => log.push(x), ...more });
   t.after(() => s.close());
   const post = (auth, body) => fetch(`http://127.0.0.1:${s.port}/mcp`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(auth ? { Authorization: `Bearer ${auth}` } : {}) }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, ...body }) });
   const call = async (name, args = {}) => { const { result } = await (await post(token, { method: 'tools/call', params: { name, arguments: args } })).json(); return { text: result.content[0].text, image: result.content[1], isError: result.isError }; };
@@ -389,6 +389,11 @@ test('the owner signs in on a page that opens once with a code, and nothing type
 test('nothing is saved or changed in the owner\'s name, a list may come late, and a long page is shown in parts', { timeout: 120_000 }, async (t) => {
   for (const x of ['Gem', 'Save to tree', '💾 Gem', 'New Dataentry', 'Slet', 'Buy now', 'Opret konto']) assert.ok(changes(x), x);
   for (const x of ['Gem søgning', 'Søg', 'Search', 'Edit search', 'Gemini', 'Originals', 'Næste', '5', '', 'Order by year', 'Saved records', 'Accept cookies']) assert.ok(!changes(x), x);
+  for (const x of ['Guardar cambios', 'Enregistrer', 'S’abonner', 'Löschen', 'Opslaan', 'Salva', 'Excluir', 'Usuń']) assert.ok(changes(x), x);
+  for (const x of ['Modifier la recherche', 'Carica altro', 'Modificado', 'Zoeken']) assert.ok(!changes(x), x);
+  const more = changesWith(['tallenna', 'search (paid)', 'c++']);
+  for (const x of ['Tallenna', '• TALLENNA nyt', 'Search (paid)', 'C++', 'Save']) assert.ok(more(x), x);
+  for (const x of ['Tallennettu', 'Search', 'c', 'Näytä']) assert.ok(!more(x), x);
   const x = await service(t);
   if (!x) return;
   const { call, pass, ref } = x;
@@ -401,6 +406,9 @@ test('nothing is saved or changed in the owner\'s name, a list may come late, an
   await no(await call('act', { tab: 1, steps: [{ do: 'click', at: [640, 110] }, { do: 'type', text: 'x' }, { do: 'key', key: 'Enter' }] }));
   assert.ok(!(await call('act', { tab: 1, steps: [{ do: 'click', at: [350, 120] }] })).isError);
   assert.equal(await title(), 'searched');
+
+  const own = await service(t, { neverPress: ['gem søgning'] }), q = await own.call('open', { pass: own.pass('/own') });
+  assert.match((await own.call('click', { tab: 1, ref: own.ref(q.text, 'Gem søgning') })).text, /was not pressed/, 'a word of the owner\'s');
 
   assert.match((await call('open', { pass: pass('/late'), tab: 1 })).text, /Hit 49/);
   const first = await call('look', { tab: 1, full: true });

@@ -6,6 +6,7 @@
 //   BROWSER_KEYS    the public keys of the projects that may give passes, with commas between them
 //   BROWSER_TOKEN   the SHA-256 (hex) of the token that sessions send; connect.mjs makes both
 //   BROWSER_PAGE    the sign-in page's address, for the answer that names it (https://192.168.1.10:4450)
+//   BROWSER_NEVER_PRESS  more words that a button it leaves alone begins with, with commas (README.md)
 //   BROWSER_DIR     where the profile is kept (default ./data)
 //   BROWSER_EXE     a Chrome or Chromium to use (default: Playwright's)
 
@@ -39,17 +40,17 @@ async function send(url, picture) {
 }
 
 /** Start the service. Resolves to { port, screenPort, browser, close }. */
-export async function startService({ keys, tokenHash, dir, port = 4451, screenPort = 4450, host = '0.0.0.0', address = null, exe = null, headless = false, local = false, idleMs, log = (t) => console.log(`${new Date().toISOString()} ${t}`), version = '0' }) {
+export async function startService({ keys, tokenHash, dir, port = 4451, screenPort = 4450, host = '0.0.0.0', address = null, exe = null, headless = false, local = false, idleMs, neverPress = [], log = (t) => console.log(`${new Date().toISOString()} ${t}`), version = '0' }) {
   if (!keys.length || !keys.every((k) => /^[\w-]{43}$/.test(k))) throw new Error('BROWSER_KEYS is missing, or one of them is not a public key of 43 characters: the project that gives the passes says it.');
   if (!/^[0-9a-f]{64}$/i.test(tokenHash || '')) throw new Error('BROWSER_TOKEN is missing or not a SHA-256 in hex: connect.mjs makes a token and prints its hash.');
   const check = passChecker(keys);
-  const browser = new Browser({ dir: path.join(dir, 'profile'), exe, headless, local, log, ...(idleMs ? { idleMs } : {}) });
+  const browser = new Browser({ dir: path.join(dir, 'profile'), exe, headless, local, log, neverPress, ...(idleMs ? { idleMs } : {}) });
   let screen = null;
 
   const mcp = createMcp({ name: 'buildbox-browser', version, instructions: INSTRUCTIONS, tools: [
     tool('open', 'Open one page, with a pass for it from the project you work for. Answers with the page as text, a [ref=…] for each link, button and field, and the number of its tab. A PDF is kept in full while its tab is open: read and look then show any page of it, and nothing more is asked of the site.',
       { pass: PASS, tab: { ...TAB, description: 'Open it in this tab of yours instead of a new one.' } }, ['pass'], async ({ pass, tab = null }) => { await browser.room(tab); return browser.open(check(pass), tab); }),
-    tool('read', 'Read a tab again, as it is now: the next part of a long page (from), or only the lines around a word (find). Of a PDF: the text of one page (page), or every place where a word is in the whole book (find).',
+    tool('read', 'Read a tab again, as it is now: the next part of a long page (from), or only the lines around a word (find). Of a PDF: the text of one page (page), or every place where a word is in all of it (find).',
       { tab: TAB, from: { type: 'integer' }, find: { type: 'string' }, page: { type: 'integer', description: 'The page of a PDF, counted from 1.' } }, ['tab'], ({ tab, from = 0, find = null, page = null }) => browser.read(tab, { from, find, page }), { readOnlyHint: true }),
     tool('fill', 'Write in the fields of a form (a choice in a list by its text; true or false for a box to tick). Not for signing in: that is refused.',
       { tab: TAB, fields: { type: 'array', items: { type: 'object', properties: { ref: REF, value: { type: 'string' } }, required: ['ref', 'value'] } } }, ['tab', 'fields'], ({ tab, fields }) => browser.fill(tab, fields)),
@@ -63,7 +64,7 @@ export async function startService({ keys, tokenHash, dir, port = 4451, screenPo
         const r = await browser.look(tab, { ref, full, from, area, page, ...(to ? { of: to.page } : {}) });
         return { text: [`tab ${tab}`, r.more, to && await send(to.url, r.picture)].filter(Boolean).join('\n'), image: jpeg(r.picture) };
       }),
-    tool('act', 'Work with the page by hand, for a viewer of scans or a map, where the parts have no ref: steps in order, at places in the picture of the window. Answers with a picture of how it looks afterwards. Turning to another image in a viewer is a page to the archive: do first what your project says about that. A step that leads to another page is stopped as with click; do it again with a pass.',
+    tool('act', 'Work with the page by hand, for a viewer of scans or a map, where the parts have no ref: steps in order, at places in the picture of the window. Answers with a picture of how it looks afterwards. Turning to another image in a viewer can count as another page to the site: do first what your project says about that. A step that leads to another page is stopped as with click; do it again with a pass.',
       { tab: TAB, pass: PASS, steps: { type: 'array', items: { type: 'object', properties: {
         do: { type: 'string', enum: ['click', 'double_click', 'hover', 'scroll', 'drag', 'key', 'type', 'wait'] },
         at: { type: 'array', items: { type: 'number' }, description: '[x, y] in the picture of the window. A scroll without it is in the middle.' }, to: { type: 'array', items: { type: 'number' }, description: 'Where a drag ends.' },
@@ -101,7 +102,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const env = process.env;
   try {
     const s = await startService({ keys: (env.BROWSER_KEYS || '').split(/[,\s]+/).filter(Boolean), tokenHash: env.BROWSER_TOKEN?.trim(), dir: path.resolve(env.BROWSER_DIR || 'data'),
-      exe: env.BROWSER_EXE || null, address: env.BROWSER_PAGE || null });
+      exe: env.BROWSER_EXE || null, address: env.BROWSER_PAGE || null, neverPress: (env.BROWSER_NEVER_PRESS || '').split(',').map((w) => w.trim()).filter(Boolean) });
     for (const sig of ['SIGINT', 'SIGTERM']) process.once(sig, () => { s.close().finally(() => process.exit(0)); setTimeout(() => process.exit(0), 8000).unref(); });
   } catch (e) { console.error(e.message); process.exit(1); }
 }

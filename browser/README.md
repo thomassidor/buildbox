@@ -13,8 +13,8 @@ It only does what a **project** allows: a project signs a *pass* for each page, 
 
 What it can't promise:
 
-- **Whoever controls Docker on the NAS can reach the sign-ins**, and read the code in the log. That includes every session, if you gave the box [the Docker socket](../README.md#tools-on-the-box).
-- **A session may still be misled** by what a page says. It can then only open what the project gives a pass for, but on those pages it is signed in as you. The browser doesn't press buttons named *Save*, *Delete*, *Buy* and the like, in a few languages. That is a safeguard against accidents, not a wall.
+- **Whoever controls Docker on the NAS can reach the sign-ins**, and read the code in the log. That includes every session, if you gave the box [the Docker socket](../README.md#tools-on-the-box). Tell your sessions that they never do: what that section has you write down covers it.
+- **A session may still be misled** by what a page says. It can then only open what the project gives a pass for, but on those pages it is signed in as you. The browser doesn't press buttons whose name begins with *Save*, *Delete*, *Buy* and the like, in English, Danish, Norwegian, Swedish, German, Dutch, French, Spanish, Portuguese, Italian and Polish. For a site in another language, or with other words, add those to `BROWSER_NEVER_PRESS` in its YAML (`"tallenna, poista"`). That is a safeguard against accidents, not a wall.
 - **Read a site's terms before you sign in to it here.** Some forbid automated reading or AI tools, also with your own account, and may close it.
 
 ## Setting it up
