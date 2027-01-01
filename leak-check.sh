@@ -48,10 +48,11 @@ put() { tr -d "$tab" | sed "s$d\$$d$tab$1$d" >> "$lines"; }
 if [ "$what" = - ]; then put "the text"
 else
   [ -d "$what" ] || cant "$what isn't a folder"
-  what="$(cd "$what" && pwd -P)" && tree="$what"
+  what="$(cd "$what" && pwd -P)" || cant "$1 can't be opened"
+  tree="$what"
   if [ "$(git -C "$what" rev-parse --show-toplevel 2>/dev/null)" = "$what" ]; then
     tree="$T/tree"; mkdir "$tree"
-    GIT_INDEX_FILE="$T/index" git -C "$what" read-tree HEAD && GIT_INDEX_FILE="$T/index" git -C "$what" checkout-index -a --prefix="$tree/" ||
+    { GIT_INDEX_FILE="$T/index" git -C "$what" read-tree HEAD && GIT_INDEX_FILE="$T/index" git -C "$what" checkout-index -a --prefix="$tree/"; } ||
       cant "what is committed in $what can't be read"
     [ -z "$(git -C "$what" status --porcelain)" ] || echo "(not looked at: changes in $what that aren't committed)"
     git -C "$what" branch --show-current | put "the branch's name"
