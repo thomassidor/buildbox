@@ -1,5 +1,5 @@
 // PDFs: the file is kept once while its tab is open, and read with poppler (pdfinfo, pdftotext, pdftoppm) instead of
-// Chrome's viewer. So a book of 400 pages is one request to the archive, and has its text, a search and sharp pictures.
+// Chrome's viewer. So a book of 400 pages is one request to the site, and has its text, a search and sharp pictures.
 
 import fs from 'node:fs';
 import { execFile } from 'node:child_process';

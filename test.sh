@@ -887,14 +887,72 @@ test_install() {
   stop_supervisor
   # Extras that take long: the Remote Controls don't wait for them.
   printf '#!/bin/sh\necho x >> "%s/slow"; exec sleep 100000\n' "$T" > "$T/bin/npm"
-  rm -f "$T/slow"; tmux kill-window -t "=test:base"
+  rm -f "$T/slow"; tmux kill-window -t "=test:base"; echo code-checks > "$STATE_DIR/extras"
   printf '#!/bin/sh\nexit 1\n' > "$T/bin/jscpd"; printf '#!/bin/sh\nexit 1\n' > "$T/bin/knip"; chmod +x "$T/bin/jscpd" "$T/bin/knip"
   EXTRAS_TIMEOUT=5 start_supervisor
   eventually "the extras are installing" test -e "$T/slow"
   eventually "the Remote Control starts meanwhile" listed "running  $BOX_CONFIG"
   eventually "extras that hang are given up" logged "installing the extras failed or took over 5s"
   stop_supervisor
-  rm "$T/bin/jscpd" "$T/bin/knip"; printf '#!/bin/sh\nexit 1\n' > "$T/bin/npm"
+  rm "$T/bin/jscpd" "$T/bin/knip" "$STATE_DIR/extras"; printf '#!/bin/sh\nexit 1\n' > "$T/bin/npm"
+}
+
+# The opt-in code checks: nothing is installed for them until state/extras asks.
+test_extras() {
+  stop_supervisor
+  printf '#!/bin/sh\necho "$@" >> "%s/npm-args"; exit 1\n' "$T" > "$T/bin/npm"
+  printf '#!/bin/sh\nexit 1\n' > "$T/bin/jscpd"; cp "$T/bin/jscpd" "$T/bin/knip"; chmod +x "$T/bin/jscpd" "$T/bin/knip"
+  : > "$T/npm-args"; rm -f "$STATE_DIR/extras"
+  rc install >/dev/null 2>&1
+  check "knip and jscpd aren't installed by themselves" bash -c "! grep -q knip '$T/npm-args'"
+  echo code-checks > "$STATE_DIR/extras"
+  rc install >/dev/null 2>&1
+  check "with code-checks in state/extras they are" grep -qx "install -g knip jscpd" "$T/npm-args"
+  rm "$T/bin/jscpd" "$T/bin/knip" "$STATE_DIR/extras"; printf '#!/bin/sh\nexit 1\n' > "$T/bin/npm"
+}
+
+# leak-check.sh, with a settings folder that has the words. leaks <exit> <in what it says> <arguments>...
+# shellcheck disable=SC2317,SC2329  # called through check
+test_leaks() {
+  local dir="$T/leak" repo="$T/leak/repo"
+  leaks() { local want="$1" says="$2" got; shift 2; got="$(BOX_CONFIG="$dir" "$BOX/leak-check.sh" "$@" 2>&1)"; [ $? = "$want" ] && grep -qF -- "$says" <<< "$got"; }
+  clean() { leaks 0 "leak check: clean" "$@"; }
+  make_repo leaky "a.txt=hello"; git clone -q "$T/src/leaky" "$repo" 2>/dev/null
+  check "without words it can't look" leaks 2 "there is no $dir/leak-words" "$repo"
+  printf '# a comment\n\n' > "$dir/leak-words"
+  check "nor with only comments" leaks 2 "has no words" "$repo"
+  printf 'quarrel\r\n192\\.0\\.2\\.\r\n!site\\.example/quarrel\r\n' > "$dir/leak-words"
+  check "nothing private is clean" clean "$repo"
+  echo "see https://site.example/Quarrel" > "$repo/b.txt"
+  check "what isn't committed is said" leaks 0 "aren't committed" "$repo"
+  git -C "$repo" add .; git -C "$repo" commit -qm "a link"
+  check "what is public on purpose is clean" clean "$repo"
+  echo "https://site.example/quarrel by Oswin QUARREL" > "$repo/b.txt"; git -C "$repo" commit -qam "b"
+  check "but not what stands beside it" leaks 1 "b.txt:1: https:// by Oswin QUARREL" "$repo"
+  echo fine > "$repo/b.txt"; git -C "$repo" commit -qam "taken out"
+  check "a word that a later commit took out is found" leaks 1 "what it adds: https:// by Oswin QUARREL" "$repo"
+  git -C "$repo" push -q origin HEAD:main 2>/dev/null || git -C "$repo" update-ref refs/remotes/origin/main HEAD
+  git -C "$repo" update-ref refs/remotes/origin/HEAD HEAD
+  check "not once it's on origin" clean "$repo"
+  git -C "$repo" commit -q --allow-empty -m "for 192.0.2.7"
+  check "a commit's message is looked at" leaks 1 ": for 192.0.2.7" "$repo"
+  git -C "$repo" reset -q --hard origin/main; git -C "$repo" checkout -qb quarrel-fix
+  check "and the branch's name" leaks 1 "the branch's name: quarrel-fix" "$repo"
+  mkdir "$dir/plain"; touch "$dir/plain/quarrel.png" "$dir/plain/.env"; printf 'a\0b' > "$dir/plain/x.bin"
+  check "and a file's name" leaks 1 "a file's name: quarrel.png" "$dir/plain"
+  check "a file with secrets is named" leaks 1 ".env" "$dir/plain"
+  check "and one it can't read" leaks 1 "not looked inside: x.bin" "$dir/plain"
+  check "a text on stdin" bash -c "echo 'By Quarrel' | BOX_CONFIG='$dir' '$BOX/leak-check.sh' -; [ \$? = 1 ]"
+  printf '1\n' > "$dir/leak-words"; rm -r "$dir/plain"; mkdir "$dir/plain"; echo hello > "$dir/plain/a"
+  check "a line's number is no hit" clean "$dir/plain"
+  printf 'quarrel\n!(\n' > "$dir/leak-words"
+  check "a mistake in the list isn't clean" leaks 2 "isn't a regular expression" "$dir/plain"
+  printf 'quarrel(\n' > "$dir/leak-words"
+  check "nor one in a word" leaks 2 "isn't a regular expression" "$dir/plain"
+  printf 'quarrel\n!.*\n' > "$dir/leak-words"
+  check "nor a ! that fits everything" leaks 2 "fits any text" "$dir/plain"
+  echo quarrel > "$dir/leak-words"
+  check "nor a folder that isn't there" leaks 2 "isn't a folder" "$dir/none"
 }
 
 # A new box: nobody is logged in, so the setup page opens. ask <path> [json] is a browser with a cookie jar.
@@ -1047,7 +1105,7 @@ test_submodule() {
 PARTS=(
   "help harness supervise clone add service remove task rollout"
   "backoff fixes folders names kept startup rules tickets"
-  "alerts install update submodule setup"
+  "alerts install extras update submodule setup leaks"
 )
 ALL="${PARTS[*]}"
 tests=("$@")

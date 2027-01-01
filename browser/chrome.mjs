@@ -30,10 +30,27 @@ const within = (u, domains) => { try { const h = new URL(u).hostname.toLowerCase
 
 export class BrowserError extends Error {}
 
-// A signed-in page also has what changes things in the owner's name: a register to type in, a tree to add to, a shop.
-const CHANGES = /^[^\p{L}]*(gem|save|slet|slett|delete|opret|create|rediger|redigér|edit|new data ?entry|data ?entry|add to|føj til|tilføj til|publish|udgiv|upload|comment|kommenter|buy|køb|order|bestil|subscribe|abonnér|abonner|zapisz|usuń|kup|speichern|löschen|kaufen|spara|lagre)(?!\p{L})/iu;
-const HARMLESS = /search|søg|filter|filtr|suche|szuk|sök|cookie|order by/iu;
-export const changes = (name) => CHANGES.test(name) && !HARMLESS.test(name);
+// A signed-in page also has what changes things in the owner's name: a form to save, a list to add to, a shop. What such a
+// button's name begins with, by language (README.md names them); BROWSER_NEVER_PRESS adds words.
+const CHANGES = [
+  'save|delete|create|edit|new data ?entry|data ?entry|add to|publish|upload|comment|buy|order|subscribe',
+  'gem|slet|slett|opret|rediger|redigér|føj til|tilføj til|udgiv|kommenter|køb|bestil|abonnér|abonner|lagre|spara|radera|redigera|köp',   // Danish, Norwegian, Swedish
+  'speichern|löschen|bearbeiten|erstellen|veröffentlichen|hochladen|kaufen|bestellen|abonnieren',   // German
+  'opslaan|verwijderen|bewerken|wijzigen|aanmaken|publiceren|uploaden|kopen|koop|bestel',   // Dutch
+  'enregistrer|supprimer|modifier|créer|publier|acheter|commander|s[\'’]abonner',   // French
+  'guardar|eliminar|borrar|editar|crear|modificar|publicar|comprar|suscribirse',   // Spanish
+  'salvar|excluir|apagar|criar|assinar',   // Portuguese, with the Spanish ones
+  'salva|elimina|modifica|crea|pubblica|acquista|compra|abbonati',   // Italian
+  'zapisz|usuń|edytuj|kup|zamów',   // Polish
+].join('|');
+const HARMLESS = /search|søg|filter|filtr|suche|szuk|sök|zoek|recherch|ricerca|buscar|búsqueda|busca|pesquisa|cookie|order by/iu;
+/** The test for a button's name: would pressing it change something? more: other words that such a name begins with. */
+export function changesWith(more = []) {
+  const begins = (words) => new RegExp(`^[^\\p{L}]*(${words})(?!\\p{L})`, 'iu');
+  const known = begins(CHANGES), own = more.length ? begins(more.map((w) => w.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&')).join('|')) : null;
+  return (name) => (known.test(name) && !HARMLESS.test(name)) || Boolean(own?.test(name));
+}
+export const changes = changesWith();
 /** In the page: the name of the button or link an element is (in); with enter, of the button that Enter there presses. */
 const nameOf = (e, enter) => {
   let b = e?.closest?.('button, a, summary, input[type=submit], input[type=button], input[type=image], [role=button], [role=menuitem], [onclick]');
@@ -44,10 +61,10 @@ const nameOf = (e, enter) => {
 export class Browser {
   /**
    * dir: the profile's folder. exe: Chrome or Chromium (default: Playwright's). headless, local: for the tests.
-   * log(text): what happens, never what is on a page.
+   * log(text): what happens, never what is on a page. neverPress: words for buttons it leaves alone, besides its own.
    */
-  constructor({ dir, exe = null, headless = false, local = false, log = () => {}, idleMs = IDLE_MS }) {
-    Object.assign(this, { dir, exe, headless, local, log, idleMs, tabs: new Map(), next: 1, ctx: null, starting: null, mine: new Set(), making: 0, held: 0, onStray: null });
+  constructor({ dir, exe = null, headless = false, local = false, log = () => {}, idleMs = IDLE_MS, neverPress = [] }) {
+    Object.assign(this, { dir, exe, headless, local, log, idleMs, changes: changesWith(neverPress), tabs: new Map(), next: 1, ctx: null, starting: null, mine: new Set(), making: 0, held: 0, onStray: null });
   }
 
   /** Where the PDFs of open tabs are. */
@@ -164,7 +181,7 @@ export class Browser {
     else {
       for (const [id, x] of this.tabs) if (Date.now() - x.last > TAB_IDLE_MS) await this.closeTab(id);
       const pages = [...this.tabs.values()].filter((x) => !x.pdf).length;
-      if (pages >= MAX_TABS || this.tabs.size >= MAX_ALL) throw new BrowserError(`${pages >= MAX_TABS ? `${MAX_TABS} pages are` : `${MAX_ALL} tabs are`} open already, those of others who use this browser included. Close one of yours, or open this page in it (tab). If you have none, wait a little and try again. The pass is still good for its three minutes.`);
+      if (pages >= MAX_TABS || this.tabs.size >= MAX_ALL) throw new BrowserError(`${pages >= MAX_TABS ? `${MAX_TABS} pages are` : `${MAX_ALL} tabs are`} open already, those of others who use this browser included. Close one of yours, or open this page in it (tab). If you have none, wait a little and try again. The pass is still good until it runs out.`);
     }
   }
 
@@ -314,7 +331,7 @@ export class Browser {
         for (let k = low.indexOf(want), c = 0; k >= 0 && c < 5; k = low.indexOf(want, k + want.length), c++) hits.push(`page ${i + 1}: …${flat.slice(Math.max(0, k - 150), k + want.length + 200)}…`);
       });
       const out = hits.join('\n\n');
-      return [...head, hits.length ? `"${find}" is in ${hits.length} place${hits.length === 1 ? '' : 's'}:\n\n${out.slice(0, PART)}${out.length > PART ? '\n\nThere are more: look for something more precise.' : ''}` : `"${find}" is not in its text. The text of a scanned book is read by a machine and has mistakes, so try other spellings too, or look at the pages.`].join('\n');
+      return [...head, hits.length ? `"${find}" is in ${hits.length} place${hits.length === 1 ? '' : 's'}:\n\n${out.slice(0, PART)}${out.length > PART ? '\n\nThere are more: look for something more precise.' : ''}` : `"${find}" is not in its text. The text of a scan is read by a machine and has mistakes, so try other spellings too, or look at the pages.`].join('\n');
     }
     if (!(Number.isInteger(n) && n >= 1 && n <= pdf.pages)) throw new BrowserError(`It has pages 1 to ${pdf.pages}.`);
     const text = pdf.text[n - 1] || '', at = Math.max(0, Number(from) || 0), end = Math.min(text.length, at + PART);
@@ -350,7 +367,7 @@ export class Browser {
     if (find) {
       const want = String(find).toLowerCase(), keep = new Set();
       lines.forEach((l, i) => { if (l.toLowerCase().includes(want)) for (let k = Math.max(0, i - 2); k <= Math.min(lines.length - 1, i + 4); k++) keep.add(k); });
-      // a long line (a register in one paragraph): the part with the word in it
+      // a long line (a whole list in one paragraph): the part with the word in it
       const cut = (l) => { if (l.length <= 700) return l; const k = Math.max(0, l.toLowerCase().indexOf(want) - 300); return `${k ? '…' : ''}${l.slice(k, k + 700)}…`; };
       // where lines are left out it says so: what stands below may belong to something else than what stands above
       const out = [...keep].sort((a, b) => a - b).map((i) => (i && !keep.has(i - 1) ? `  (…)\n${cut(lines[i])}` : cut(lines[i]))).join('\n');
@@ -423,7 +440,7 @@ export class Browser {
     let found = null;
     for (let i = 0; found === null && i < 3; i++) { if (i) await wait(700); found = await Promise.race([name().catch(() => null), wait(4000).then(() => null)]); }
     if (found === null && !el) throw new BrowserError('The page is busy, so it is not known what is there to press. Look again, then try once more.');
-    if (found && changes(found)) throw new BrowserError(`"${found}" was not pressed: it may save, change or order something in the owner's name. Only look and search here. Steps before it, if any, were done.`);
+    if (found && this.changes(found)) throw new BrowserError(`"${found}" was not pressed: it may save, change or order something in the owner's name. Only look and search here. Steps before it, if any, were done.`);
   }
 
   async #leading(t, pass, fn) {

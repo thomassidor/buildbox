@@ -12,7 +12,7 @@ The queue covers every project on this box. `{{rc}} task` lists its commands, `{
 ## Adding
 
 1. Work out the project. If the user doesn't say, it's this session's folder when that fits, else the project the request is about. Ask only when two really fit.
-2. Look at the project just enough to write a task someone can do without this conversation: what to change and why, how to tell it's done, and what the user said about how. Keep the user's own words for what they want. Don't invent requirements.
+2. Look at the project just enough to write a task someone can do without this conversation: what to change and why, how to tell it's done, and what the user said about how. Keep the user's own words for what they want. Don't invent requirements. Where it should stop ("no release", "don't merge") goes in only when the user said that, as theirs: "the user doesn't want a release".
 3. Add it. With long details, use stdin:
    ```
    {{rc}} task add <project> "<short title>" - <<'TASK'

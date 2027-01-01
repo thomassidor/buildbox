@@ -167,7 +167,7 @@ Three rules change how tasks work. All are off at first. Turn on the ones you wa
 |---|---|
 | `ask-first` | A new task's session first says what it will do and waits for your go, as you may have more to add. It counts as `running` while it waits |
 | `merge` | A task merges its own pull request once the checks pass. Without checks or tests, it leaves it open. Where the project's `CLAUDE.md` says that you merge, it asks you |
-| `whole-job` | A task does everything that belongs to it in its own session, also in another repo, up to putting it live, instead of queueing follow-ups and rollouts. It still asks for your go before each change to something live |
+| `whole-job` | A task does everything that belongs to it in its own session, also in another repo, up to putting it live, instead of queueing follow-ups and rollouts. "No release" in its text only counts when it says that you want that. It still asks for your go before each change to something live |
 
 Set it under `environment:` in the project's YAML (`TASK_RULES: "ask-first merge"`) and build it again, or in the `rc.sh` of [a settings folder](#a-settings-folder-of-your-own) (`export TASK_RULES="ask-first merge"`). It counts for tasks that start after that. A name that doesn't exist stops tasks from starting, so a typing mistake can't quietly turn a rule off. Rollouts have their own instructions and don't get these.
 
@@ -248,7 +248,7 @@ Open sessions pick up changes when they restart.
 ### Tools on the box
 
 - **Python** with Pillow.
-- **knip** (unused files, exports and dependencies) and **jscpd** (copy-pasted code), for any JavaScript or TypeScript repo. Many NAS CPUs lack AVX2, which crashes knip's native parser ("Illegal instruction"). On those, `rc.sh` swaps in its WebAssembly build. Node's warning that WASI is experimental is harmless.
+- **knip** (unused files, exports and dependencies) and **jscpd** (copy-pasted code), opt-in, for JavaScript and TypeScript repos. Add the line `code-checks` to `state/extras`. Until January 2027 every box had them: to keep them on one from before that, add the line, or they're gone with the next new container. Many NAS CPUs lack AVX2, which crashes knip's native parser ("Illegal instruction"). On those, `rc.sh` swaps in its WebAssembly build. Node's warning that WASI is experimental is harmless.
 - **Chromium**, opt-in, because it is a large download. Add the line `chromium` to `state/extras`. This installs Playwright's headless Chromium with its libraries and common fonts. It's on the PATH as `chromium`, a link to the `chromium-render` wrapper, so scripts written for Chrome or Edge work with it. Text renders differently on Linux, so images match each other but not images made on Windows or macOS.
 - **A browser signed in to your sites**, opt-in, in a container of its own beside the box. Agents read websites that need your sign-in there, within the limits a project sets. You sign in yourself, from your phone. [browser/README.md](browser/README.md) has what it is and how to set it up.
 
@@ -262,7 +262,7 @@ Install output goes to `state/install.log`.
       - /var/run/docker.sock:/var/run/docker.sock
 ```
 
-**That makes every session root on the NAS itself**, not only in the container: whoever can use the socket can start a container that reaches all of the NAS's files. Leave the line out unless you need it, and take it out when you no longer do. The box has no `docker` command of its own, so a repo that needs one has to bring it. Say in that repo's `CLAUDE.md` what the socket is for, and in your settings folder's that sessions never start a container with the NAS's folders mounted or with `--privileged`. Those are instructions, not locks.
+**That makes every session root on the NAS itself**, not only in the container: whoever can use the socket can start a container that reaches all of the NAS's files. Leave the line out unless you need it, and take it out when you no longer do. The box has no `docker` command of its own, so a repo that needs one has to bring it. Say in that repo's `CLAUDE.md` what the socket is for, and in your settings folder's that sessions never start a container with the NAS's folders mounted or with `--privileged`, and never read the log or the volume of [the signed-in browser](browser/README.md), which have its sign-in code and your sign-ins. Those are instructions, not locks.
 
 ### GitHub
 
@@ -294,6 +294,7 @@ buildbox-private/          your repo, at /work/buildbox-private
   claude-user.md           used instead of this repo's
   claude-task.md           told to every task's session, a rollout's too, after this repo's and the rules in TASK_RULES
   skills/<name>/SKILL.md   skills of your own, for every session
+  leak-words               what must never get into a public repo, for leak-check.sh
   compose.yaml             the container, starting your rc.sh
   CLAUDE.md                your notes for sessions; @buildbox/CLAUDE.md on a line of its own adds this repo's
   state/                   gitignored: folder list, tasks and logs
@@ -341,7 +342,23 @@ git push
 git -C buildbox worktree remove ../work/<branch>
 ```
 
-The same `fetch`, `checkout`, `commit` and `push` bring any new version of buildbox to your box. This repo is public, so before you push here, read your change for anything about your own box: addresses, names of private repos, tokens.
+The same `fetch`, `checkout`, `commit` and `push` bring any new version of buildbox to your box.
+**Before you push to a public repo,** this one or your own, look for anything about your own box in it: addresses, names of private repos, tokens. `leak-check.sh` does the searching. Write what it looks for in `leak-words` in your settings folder, a regular expression a line, with `!` before what is public on purpose:
+
+```
+# Upper and lower case are the same
+jane
+192\.168\.
+secret-garden
+!github\.com/jane/web-app
+```
+
+```
+buildbox/leak-check.sh work/<branch>             what is committed there: the files, and what each new commit says and adds
+gh pr view <link> --json title,body | buildbox/leak-check.sh -
+```
+
+It ends with `leak check: clean`, or shows the lines and fails. It can't look inside pictures, and doesn't know a word you haven't listed, so read the change yourself too.
 
 ## Maintenance
 
@@ -368,7 +385,7 @@ The same `fetch`, `checkout`, `commit` and `push` bring any new version of build
 
 | File | What |
 |---|---|
-| `extras` | `chromium` on a line installs [a browser for renders](#tools-on-the-box) |
+| `extras` | [downloads you want](#tools-on-the-box), one a line: `chromium` (a browser for renders), `code-checks` (knip and jscpd) |
 | `rollouts` | the projects whose [rollouts](#rollouts) start by themselves, one a line |
 | `alert-url` | where [alerts](#how-it-behaves) go |
 | `desk-password` | the password of [a feedback desk](#tasks-from-a-feedback-desk), if it has one |
@@ -402,6 +419,7 @@ Set these under `environment:` in the project's YAML, and build it again.
 | `ROLLOUT_EVERY` | `60` | seconds between tries to start a rollout that can't start yet |
 | `TASK_LINGER` | `60` | seconds a done task's session stays open after its last message |
 | `TASK_BUSY` | `3600` | the same for one that is still at work or has a question open |
+| `TASK_KEPT` | `3600` | seconds between tries to take away a finished task's worktree that was kept |
 | `TASK_STARTUP` | `60` | seconds a task's session may take to start before the task is marked stuck |
 | `TASK_WAIT` | `7000` | seconds `rc.sh task wait` waits before it ends by itself |
 | `INSTALL_EVERY` | `300` | seconds between tries to install tmux, Claude Code and `gh` |
